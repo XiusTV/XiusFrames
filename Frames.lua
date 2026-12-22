@@ -416,7 +416,7 @@ end
 -- Live Unit Update
 ---------------------------------------------------------------------------
 
-function Frames.UpdateUnit(btn)
+function Frames.UpdateUnit(btn, skipAuras)
     if not btn or not btn._xiusBuilt then
         return
     end
@@ -645,7 +645,21 @@ function Frames.UpdateUnit(btn)
     end
 
     -- Aggro Glow
-    if db.showAggroGlow and type(UnitThreatSituation) == "function" then
+    Frames.UpdateThreat(btn, unit)
+
+    -- Range Fade
+    Frames.UpdateRange(btn, unit)
+
+    -- Auras
+    if not skipAuras then
+        Auras.UpdateUnit(btn, unit)
+    end
+end
+
+function Frames.UpdateThreat(btn, unit)
+    local db = Fn.DB()
+    unit = unit or (btn.GetAttribute and btn:GetAttribute("unit")) or btn.unit
+    if db.showAggroGlow and unit and type(UnitThreatSituation) == "function" then
         local okT, threat = pcall(UnitThreatSituation, unit)
         threat = (okT and Fn.SafeNumber(threat, 0)) or 0
         if threat >= 3 then
@@ -658,12 +672,6 @@ function Frames.UpdateUnit(btn)
     else
         SetEdgesColor(btn.aggroEdges, 1, 0.15, 0.12, 0, false)
     end
-
-    -- Range Fade
-    Frames.UpdateRange(btn, unit)
-
-    -- Auras
-    Auras.UpdateUnit(btn, unit)
 end
 
 local FRIENDLY_RANGE_SPELLS = {
@@ -945,6 +953,7 @@ local function ClearHeaderChildPoints(header)
 end
 
 function Frames.ApplyLayout()
+    Frames.SyncUpdateTicker()
     Fn.RunOutOfCombat("layout", function()
         local db = Fn.DB()
         local enabled = db.enabled ~= false and not State.testMode
@@ -1259,9 +1268,19 @@ function Frames.Init()
             return
         end
         if unit then
+            unit = Fn.SafeString(unit)
+            if not unit then
+                return
+            end
             for btn in pairs(State.unitButtons) do
                 if btn:IsShown() and btn:GetAttribute("unit") == unit then
-                    Frames.UpdateUnit(btn)
+                    if event == "UNIT_AURA" then
+                        Auras.UpdateUnit(btn, unit)
+                    elseif event == "UNIT_THREAT_SITUATION_UPDATE" then
+                        Frames.UpdateThreat(btn, unit)
+                    else
+                        Frames.UpdateUnit(btn, true)
+                    end
                 end
             end
         else
@@ -1270,19 +1289,27 @@ function Frames.Init()
     end)
 
     local acc = 0
-    updateFrame:SetScript("OnUpdate", function(_, elapsed)
+    updateFrame:SetScript("OnUpdate", function(self, elapsed)
+        if State.testMode or Fn.DB().enabled == false then
+            self:Hide()
+            return
+        end
         acc = acc + (elapsed or 0)
         if acc < 0.25 then
             return
         end
         acc = 0
-        if State.testMode or Fn.DB().enabled == false then
-            return
-        end
         for btn in pairs(State.unitButtons) do
             if btn:IsShown() then
                 Frames.UpdateRange(btn)
             end
         end
     end)
+    updateFrame:SetShown(not State.testMode and Fn.DB().enabled ~= false)
+end
+
+function Frames.SyncUpdateTicker()
+    if updateFrame then
+        updateFrame:SetShown(not State.testMode and Fn.DB().enabled ~= false)
+    end
 end
