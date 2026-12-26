@@ -102,6 +102,7 @@ Const.DEFAULTS = {
     showTanks = false,
     showPowerBar = true,
     showDruidMana = true,
+    druidEnergyMode = "stored",
     powerHeight = 5,
     showRoleIcon = true,
     showRaidMark = true,
@@ -128,6 +129,7 @@ Const.DEFAULTS = {
         Poison = true,
     },
     showHotTimers = true,
+    auraNumberSize = 8,
     maxHots = 4,
     maxDebuffs = 2,
 
@@ -577,6 +579,20 @@ local function OnPlayerLogin()
                 end
                 if ns.Frames.RefreshAllUnits then
                     ns.Frames.RefreshAllUnits()
+                end
+            end
+        end)
+        core:RegisterCallback("XIUS_UNIT_AURA_UPDATED", ns, function(_, unit)
+            if State.testMode or Fn.DB().enabled == false or not unit or not ns.Auras then
+                return
+            end
+            unit = Fn.SafeString(unit)
+            if not unit then
+                return
+            end
+            for btn in pairs(State.unitButtons) do
+                if btn:IsShown() and btn:GetAttribute("unit") == unit then
+                    ns.Auras.UpdateUnit(btn, unit)
                 end
             end
         end)

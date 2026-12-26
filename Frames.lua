@@ -161,23 +161,86 @@ end
 -- Unit Button Visual Builder
 ---------------------------------------------------------------------------
 
+local function CreateVisualRoot(btn, isMock)
+    if isMock then
+        return btn
+    end
+    local header = btn.GetParent and btn:GetParent()
+    local holder = (header and header.GetParent and header:GetParent()) or _G.UIParent
+    local visual = CreateFrame("Frame", nil, holder)
+    visual:EnableMouse(false)
+    visual:SetAllPoints(btn)
+    local strata = btn.GetFrameStrata and btn:GetFrameStrata()
+    if strata then
+        visual:SetFrameStrata(strata)
+    end
+    visual:SetFrameLevel((btn:GetFrameLevel() or 1) + 5)
+    if header and header.GetScale then
+        visual:SetScale(header:GetScale() or 1)
+    end
+    btn.visual = visual
+    visual:SetShown(btn:IsShown())
+    if btn.HookScript then
+        btn:HookScript("OnShow", function(self)
+            if self.visual then
+                self.visual:Show()
+            end
+        end)
+        btn:HookScript("OnHide", function(self)
+            if self.visual then
+                self.visual:Hide()
+            end
+        end)
+    end
+    return visual
+end
+
+local function SyncUnitVisual(btn)
+    if not btn or not btn.visual or btn.visual == btn then
+        return
+    end
+    -- SetScale / ClearAllPoints / SetAllPoints are protected. Re-anchor only
+    -- out of combat; in combat the visual already follows the secure button.
+    if not Fn.IsCombatLocked() then
+        local header = btn.GetParent and btn:GetParent()
+        btn.visual:ClearAllPoints()
+        btn.visual:SetAllPoints(btn)
+        if header and header.GetScale then
+            local scale = Fn.SafeNumber(header:GetScale(), nil)
+            if scale then
+                btn.visual:SetScale(scale)
+            end
+        end
+    end
+    btn.visual:SetShown(btn:IsShown())
+end
+
 function Frames.SetupUnitButton(btn, isMock)
     if btn._xiusBuilt then
         return
     end
+    if not isMock and Fn.IsCombatLocked() then
+        Fn.RunOutOfCombat("unitSetup", function()
+            if ns.Frames and ns.Frames.ScanAllHeaders then
+                ns.Frames.ScanAllHeaders()
+            end
+        end)
+        return
+    end
     btn._xiusBuilt = true
     local db = Fn.DB()
+    local root = CreateVisualRoot(btn, isMock)
 
-    local bg = btn:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints(btn)
+    local bg = root:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints(root)
     bg:SetColorTexture(0.06, 0.065, 0.08, 0.94)
     btn.bg = bg
 
     local barTex = GetBarTexture()
-    local health = CreateFrame("StatusBar", nil, btn)
+    local health = CreateFrame("StatusBar", nil, root)
     health:SetStatusBarTexture(barTex)
-    health:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
-    health:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, db.showPowerBar and (db.powerHeight + 2) or 1)
+    health:SetPoint("TOPLEFT", root, "TOPLEFT", 1, -1)
+    health:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", -1, db.showPowerBar and (db.powerHeight + 2) or 1)
     health:SetMinMaxValues(0, 1)
     health:SetValue(1)
     btn.health = health
@@ -194,16 +257,16 @@ function Frames.SetupUnitButton(btn, isMock)
     absorb:Hide()
     btn.absorb = absorb
 
-    local power = CreateFrame("StatusBar", nil, btn)
+    local power = CreateFrame("StatusBar", nil, root)
     power:SetStatusBarTexture(barTex)
-    power:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 1, 1)
-    power:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 1)
+    power:SetPoint("BOTTOMLEFT", root, "BOTTOMLEFT", 1, 1)
+    power:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", -1, 1)
     power:SetHeight(db.powerHeight or 5)
     power:SetMinMaxValues(0, 1)
     power:SetValue(1)
     btn.power = power
 
-    local altPower = CreateFrame("StatusBar", nil, btn)
+    local altPower = CreateFrame("StatusBar", nil, root)
     altPower:SetStatusBarTexture(barTex)
     altPower:SetPoint("BOTTOMLEFT", power, "TOPLEFT", 0, 1)
     altPower:SetPoint("BOTTOMRIGHT", power, "TOPRIGHT", 0, 1)
@@ -214,9 +277,17 @@ function Frames.SetupUnitButton(btn, isMock)
     altPower:Hide()
     btn.altPower = altPower
 
-    local overlay = CreateFrame("Frame", nil, btn)
-    overlay:SetAllPoints(btn)
-    overlay:SetFrameLevel((btn:GetFrameLevel() or 1) + 4)
+    local altPowerText = altPower:CreateFontString(nil, "OVERLAY")
+    altPowerText:SetFont(STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF", 7, "OUTLINE")
+    altPowerText:SetPoint("CENTER", altPower, "CENTER", 0, 0)
+    altPowerText:SetTextColor(1, 0.95, 0.65, 0.95)
+    altPowerText:SetText("")
+    altPowerText:Hide()
+    btn.altPowerText = altPowerText
+
+    local overlay = CreateFrame("Frame", nil, root)
+    overlay:SetAllPoints(root)
+    overlay:SetFrameLevel((root:GetFrameLevel() or 1) + 4)
     btn.overlay = overlay
 
     local nameText = overlay:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -287,7 +358,9 @@ function Frames.SetupUnitButton(btn, isMock)
     Auras.InitButton(btn)
 
     if not isMock then
-        btn:EnableMouse(true)
+        if not Fn.IsCombatLocked() then
+            btn:EnableMouse(true)
+        end
         btn:SetScript("OnEnter", function(self)
             local cfg = Fn.DB()
             if not cfg.combatTooltip and Fn.IsCombatLocked() then
@@ -369,9 +442,10 @@ local function ApplyButtonBarLayout(btn, showAltPower)
         btn.healPred:SetTexture(barTex)
         btn.absorb:SetTexture(barTex)
     end
+    local root = btn.visual or btn
     btn.health:ClearAllPoints()
-    btn.health:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
-    btn.health:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, totalPowerH > 0 and (totalPowerH + 2) or 1)
+    btn.health:SetPoint("TOPLEFT", root, "TOPLEFT", 1, -1)
+    btn.health:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", -1, totalPowerH > 0 and (totalPowerH + 2) or 1)
     if ph > 0 then
         btn.power:SetHeight(ph)
         btn.power:Show()
@@ -538,7 +612,22 @@ function Frames.UpdateUnit(btn, skipAuras)
             btn.power:SetStatusBarColor(0.20, 0.45, 0.90, 1)
         end
 
+        -- Secondary bar for Druids:
+        -- 1. In Bear/Cat form: show Druid Mana bar (blue) if showDruidMana is enabled.
+        -- 2. For player Druid outside Cat Form (caster/other): show Stored/Raw Energy bar
+        --    according to db.druidEnergyMode ("stored" | "cat_only" | "raw").
+        local isPlayerUnit = (unit == "player")
+        if not isPlayerUnit and _G.UnitIsUnit then
+            local okSelf, same = pcall(_G.UnitIsUnit, unit, "player")
+            if okSelf and Fn.SafeBool(same, false) then
+                isPlayerUnit = true
+            end
+        end
         if db.showDruidMana ~= false and classFile == "DRUID" and pTypeNum and pTypeNum ~= 0 and btn.altPower then
+            btn.altPower:SetStatusBarColor(0.15, 0.45, 0.95, 1)
+            if btn.altPowerText then
+                btn.altPowerText:Hide()
+            end
             local okM2, rawM = pcall(UnitPower, unit, 0)
             local okMM2, rawMM = pcall(UnitPowerMax, unit, 0)
             local mVal = okM2 and Fn.SafeNumber(rawM, nil) or nil
@@ -552,6 +641,44 @@ function Frames.UpdateUnit(btn, skipAuras)
                 pcall(btn.altPower.SetValue, btn.altPower, rawM)
                 showAltMana = true
             end
+        elseif isPlayerUnit and classFile == "DRUID" and pTypeNum == 0 and btn.altPower then
+            local eMode = db.druidEnergyMode or "stored"
+            if eMode == "stored" and Frames.GetPlayerStoredEnergy then
+                local pred, eMax = Frames.GetPlayerStoredEnergy()
+                if pred ~= nil and eMax and eMax > 0 then
+                    btn.altPower:SetMinMaxValues(0, eMax)
+                    btn.altPower:SetValue(pred)
+                    -- Muted gold-yellow distinguishes stored/predicted Energy from live Cat Energy.
+                    btn.altPower:SetStatusBarColor(0.76, 0.66, 0.16, 0.92)
+                    if btn.altPowerText then
+                        btn.altPowerText:SetText("Stored " .. tostring(floor(pred + 0.5)))
+                        btn.altPowerText:SetShown((db.powerHeight or 5) >= 6)
+                    end
+                    showAltMana = true
+                end
+            elseif eMode == "raw" then
+                btn.altPower:SetStatusBarColor(1.00, 0.92, 0.20, 1)
+                if btn.altPowerText then
+                    btn.altPowerText:Hide()
+                end
+                local okE, rawE = pcall(UnitPower, "player", 3)
+                local okEM, rawEM = pcall(UnitPowerMax, "player", 3)
+                local eVal = okE and Fn.SafeNumber(rawE, nil) or nil
+                local eMax = okEM and Fn.SafeNumber(rawEM, nil) or nil
+                if eVal ~= nil and eMax ~= nil and eMax > 0 then
+                    btn.altPower:SetMinMaxValues(0, eMax)
+                    btn.altPower:SetValue(eVal)
+                    showAltMana = true
+                elseif okE and okEM and rawE ~= nil and rawEM ~= nil then
+                    pcall(btn.altPower.SetMinMaxValues, btn.altPower, 0, rawEM)
+                    pcall(btn.altPower.SetValue, btn.altPower, rawE)
+                    showAltMana = true
+                end
+            elseif btn.altPowerText then
+                btn.altPowerText:Hide()
+            end
+        elseif btn.altPowerText then
+            btn.altPowerText:Hide()
         end
     end
     ApplyButtonBarLayout(btn, showAltMana)
@@ -683,6 +810,64 @@ local FRIENDLY_RANGE_SPELLS = {
     WARLOCK = { "Unending Breath", "Detect Lesser Invisibility" },
 }
 
+local function SpellRangeResult(spell, unit)
+    if not spell or spell == "" then
+        return nil
+    end
+    if _G.C_Spell and _G.C_Spell.IsSpellInRange then
+        local okS, res = pcall(_G.C_Spell.IsSpellInRange, spell, unit)
+        if okS then
+            local b = Fn.SafeBool(res, nil)
+            if b ~= nil then
+                return b
+            end
+        end
+    end
+    if _G.IsSpellInRange then
+        local okS, res = pcall(_G.IsSpellInRange, spell, unit)
+        if okS then
+            local n = Fn.SafeNumber(res, nil)
+            if n == 1 then
+                return true
+            elseif n == 0 then
+                return false
+            end
+        end
+    end
+    return nil
+end
+
+local function UnitIsDeadOrGhostSafe(unit)
+    if type(_G.UnitIsDeadOrGhost) == "function" then
+        local ok, dead = pcall(_G.UnitIsDeadOrGhost, unit)
+        if ok then
+            local b = Fn.SafeBool(dead, nil)
+            if b ~= nil then
+                return b
+            end
+        end
+    end
+    local okDead, dead = pcall(UnitIsDead, unit)
+    local okGhost, ghost = pcall(UnitIsGhost, unit)
+    return (okDead and Fn.SafeBool(dead, false)) or (okGhost and Fn.SafeBool(ghost, false)) or false
+end
+
+local function GroupRangeResult(unit)
+    if type(UnitInRange) ~= "function" then
+        return nil
+    end
+    local ok, inRange, checked = pcall(UnitInRange, unit)
+    if not ok then
+        return nil
+    end
+    local c = Fn.SafeBool(checked, nil)
+    local r = Fn.SafeBool(inRange, nil)
+    if c == true and r ~= nil then
+        return r
+    end
+    return nil
+end
+
 local function IsUnitInFriendlyRange(unit)
     if _G.UnitIsUnit then
         local okSelf, isSelf = pcall(_G.UnitIsUnit, unit, "player")
@@ -702,42 +887,45 @@ local function IsUnitInFriendlyRange(unit)
             return false
         end
     end
-    if type(UnitInRange) == "function" then
-        local ok, inRange, checked = pcall(UnitInRange, unit)
-        if ok then
-            local c = Fn.SafeBool(checked, nil)
-            local r = Fn.SafeBool(inRange, nil)
-            if c == true and r ~= nil then
-                return r
+
+    -- Dead and ghost units cannot be checked with heal spells. Use the
+    -- resurrection spell first so out-of-range corpses fade like Blizzard frames.
+    if UnitIsDeadOrGhostSafe(unit) then
+        local rez = Const.CLASS_REZ_SPELLS[Fn.PlayerClass()]
+        local rezSpell = rez and rez.normal
+        if rez and rez.combat and _G.UnitAffectingCombat then
+            local okCombat, fighting = pcall(_G.UnitAffectingCombat, "player")
+            if okCombat and Fn.SafeBool(fighting, false) then
+                rezSpell = rez.combat
+            end
+        end
+        local rezRange = SpellRangeResult(rezSpell, unit)
+        if rezRange ~= nil then
+            return rezRange
+        end
+        local groupRange = GroupRangeResult(unit)
+        if groupRange ~= nil then
+            return groupRange
+        end
+    else
+        local groupRange = GroupRangeResult(unit)
+        if groupRange ~= nil then
+            return groupRange
+        end
+        local spells = FRIENDLY_RANGE_SPELLS[Fn.PlayerClass()]
+        if spells then
+            for i = 1, #spells do
+                local spellRange = SpellRangeResult(spells[i], unit)
+                if spellRange ~= nil then
+                    return spellRange
+                end
             end
         end
     end
-    local spells = FRIENDLY_RANGE_SPELLS[Fn.PlayerClass()]
-    if spells then
-        for i = 1, #spells do
-            local sp = spells[i]
-            if _G.C_Spell and _G.C_Spell.IsSpellInRange then
-                local okS, res = pcall(_G.C_Spell.IsSpellInRange, sp, unit)
-                if okS then
-                    local b = Fn.SafeBool(res, nil)
-                    if b ~= nil then
-                        return b
-                    end
-                end
-            elseif _G.IsSpellInRange then
-                local okS, res = pcall(_G.IsSpellInRange, sp, unit)
-                if okS then
-                    local n = Fn.SafeNumber(res, nil)
-                    if n == 1 then
-                        return true
-                    elseif n == 0 then
-                        return false
-                    end
-                end
-            end
-        end
-    end
-    if _G.CheckInteractDistance then
+
+    -- Forever blocks CheckInteractDistance in combat, and pcall does not
+    -- stop the blocked-action popup. Keep the last safe fallback instead.
+    if not Fn.IsCombatLocked() and _G.CheckInteractDistance then
         local okD, near = pcall(_G.CheckInteractDistance, unit, 4)
         if okD then
             local b = Fn.SafeBool(near, nil)
@@ -749,10 +937,19 @@ local function IsUnitInFriendlyRange(unit)
     return true
 end
 
+local function SetUnitFrameAlpha(btn, alpha)
+    -- Fade the insecure visual only. SetAlpha on the secure unit button is
+    -- blocked as soon as the player enters combat.
+    local visual = btn and btn.visual
+    if visual and visual ~= btn and visual.SetAlpha then
+        visual:SetAlpha(alpha)
+    end
+end
+
 function Frames.UpdateRange(btn, unit)
     local db = Fn.DB()
     if not db.showRangeFade then
-        btn:SetAlpha(1)
+        SetUnitFrameAlpha(btn, 1)
         return
     end
     unit = unit
@@ -760,13 +957,13 @@ function Frames.UpdateRange(btn, unit)
         or (btn.GetAttribute and btn:GetAttribute("unit"))
         or btn.unit
     if not unit or unit == "player" then
-        btn:SetAlpha(1)
+        SetUnitFrameAlpha(btn, 1)
         return
     end
     if IsUnitInFriendlyRange(unit) then
-        btn:SetAlpha(1)
+        SetUnitFrameAlpha(btn, 1)
     else
-        btn:SetAlpha(db.rangeAlpha or 0.40)
+        SetUnitFrameAlpha(btn, db.rangeAlpha or 0.40)
     end
 end
 
@@ -880,15 +1077,86 @@ function Frames.UpdateMovers()
     end
 end
 
-local function GrowthConfig(growth)
-    if growth == "DOWN_RIGHT" then
-        return "TOP", "LEFT", 0, -1
-    elseif growth == "LEFT_DOWN" then
-        return "RIGHT", "TOP", -1, 0
-    elseif growth == "UP_RIGHT" then
-        return "BOTTOM", "LEFT", 0, 1
+local function NormalizeGrowth(growth)
+    if growth == "UP_RIGHT" then
+        return "DOWN_RIGHT"
     end
-    return "LEFT", "TOP", 1, 0
+    if growth == "LEFT_DOWN" or growth == "DOWN_LEFT" or growth == "DOWN_RIGHT" or growth == "RIGHT_DOWN" then
+        return growth
+    end
+    return "RIGHT_DOWN"
+end
+
+local function GrowthConfig(growth)
+    growth = NormalizeGrowth(growth)
+    if growth == "DOWN_RIGHT" or growth == "DOWN_LEFT" then
+        return "TOP", 0, -1
+    elseif growth == "LEFT_DOWN" then
+        return "RIGHT", -1, 0
+    end
+    return "LEFT", 1, 0
+end
+
+local function GroupsAcross(db)
+    return max(1, min(8, db.groupsPerRow or 5))
+end
+
+local function GrowthGoesLeft(growth)
+    growth = NormalizeGrowth(growth)
+    return growth == "LEFT_DOWN" or growth == "DOWN_LEFT"
+end
+
+local function GroupSlotSize(db)
+    local w = db.width or 96
+    local h = db.height or 44
+    local sp = db.spacing or 4
+    local growth = NormalizeGrowth(db.growth)
+    if growth == "DOWN_RIGHT" or growth == "DOWN_LEFT" then
+        return w, (5 * h) + (4 * sp)
+    end
+    return (5 * w) + (4 * sp), h
+end
+
+local function PlaceGroupHeader(header, groupIndex, db)
+    local mover = State.movers.main
+    if not (header and mover) then
+        return
+    end
+    local across = GroupsAcross(db)
+    local slotW, slotH = GroupSlotSize(db)
+    local sp = db.spacing or 4
+    local growth = NormalizeGrowth(db.growth)
+    local slot = groupIndex - 1
+    local col = slot % across
+    local row = floor(slot / across)
+    local x = col * (slotW + sp)
+    if GrowthGoesLeft(growth) then
+        x = -x
+    end
+    local y = row * (slotH + sp)
+    if not header or not mover then
+        return
+    end
+    header:ClearAllPoints()
+    header:SetSize(slotW, slotH)
+    if growth == "LEFT_DOWN" then
+        header:SetPoint("TOPRIGHT", mover, "BOTTOMLEFT", x, -2 - y)
+    else
+        header:SetPoint("TOPLEFT", mover, "BOTTOMLEFT", x, -2 - y)
+    end
+end
+
+local function HideRaidGroupHeaders()
+    local groups = State.headers.groups
+    if groups then
+        for i = 1, 8 do
+            if groups[i] then
+                groups[i]:Hide()
+            end
+        end
+    elseif State.headers.main then
+        State.headers.main:Hide()
+    end
 end
 
 local function CreateSecureHeader(name, template, mover)
@@ -921,22 +1189,34 @@ function Frames.ScanHeaderChildren(header)
             break
         end
         if not child._xiusBuilt then
-            if not Fn.IsCombatLocked() then
+            if Fn.IsCombatLocked() then
+                Fn.RunOutOfCombat("unitSetup", Frames.ScanAllHeaders)
+            else
                 child:SetSize(w, bh)
+                Frames.SetupUnitButton(child, false)
             end
-            Frames.SetupUnitButton(child, false)
         end
-        if child:IsShown() then
-            Frames.UpdateUnit(child)
+        if child._xiusBuilt then
+            SyncUnitVisual(child)
+            if child:IsShown() then
+                Frames.UpdateUnit(child)
+            end
         end
         i = i + 1
     end
 end
 
 function Frames.ScanAllHeaders()
-    for _, header in pairs(State.headers) do
-        Frames.ScanHeaderChildren(header)
+    local groups = State.headers.groups
+    if groups then
+        for i = 1, 8 do
+            Frames.ScanHeaderChildren(groups[i])
+        end
+    else
+        Frames.ScanHeaderChildren(State.headers.main)
     end
+    Frames.ScanHeaderChildren(State.headers.tanks)
+    Frames.ScanHeaderChildren(State.headers.pets)
 end
 
 local function ClearHeaderChildPoints(header)
@@ -960,37 +1240,42 @@ function Frames.ApplyLayout()
         local w = db.width or 96
         local h = db.height or 44
         local sp = db.spacing or 4
-        local pt, colAnchor, xDir, yDir = GrowthConfig(db.growth)
+        local pt, xDir, yDir = GrowthConfig(db.growth)
         local scale = db.scale or 1.0
+        local showRaid = db.showRaid ~= false
+        local showParty = db.showParty ~= false
+        local showSolo = db.showSolo == true
 
         for _, mover in pairs(State.movers) do
             ApplyMoverPosition(mover)
         end
 
-        local main = State.headers.main
-        if main then
-            main:Hide()
-            ClearHeaderChildPoints(main)
-            main:SetScale(scale)
-            main:SetAttribute("initialConfigFunction", format("self:SetWidth(%d); self:SetHeight(%d)", w, h))
-            main:SetAttribute("showSolo", db.showSolo == true)
-            main:SetAttribute("showParty", db.showParty == true)
-            main:SetAttribute("showRaid", db.showRaid == true)
-            main:SetAttribute("showPlayer", true)
-            main:SetAttribute("point", pt)
-            main:SetAttribute("xOffset", xDir * sp)
-            main:SetAttribute("yOffset", yDir * sp)
-            main:SetAttribute("groupBy", "GROUP")
-            main:SetAttribute("groupingOrder", "1,2,3,4,5,6,7,8")
-            main:SetAttribute("groupFilter", "1,2,3,4,5,6,7,8")
-            main:SetAttribute("maxColumns", max(1, min(8, db.groupsPerRow or 5)))
-            main:SetAttribute("unitsPerColumn", 5)
-            main:SetAttribute("columnSpacing", sp)
-            main:SetAttribute("columnAnchorPoint", colAnchor)
-            main:SetAttribute("initial-width", w)
-            main:SetAttribute("initial-height", h)
-            if enabled then
-                main:Show()
+        local groups = State.headers.groups
+        if groups then
+            for i = 1, 8 do
+                local header = groups[i]
+                if header then
+                    header:Hide()
+                    ClearHeaderChildPoints(header)
+                    PlaceGroupHeader(header, i, db)
+                    header:SetScale(scale)
+                    header:SetAttribute("initialConfigFunction", format("self:SetWidth(%d); self:SetHeight(%d)", w, h))
+                    header:SetAttribute("showSolo", i == 1 and showSolo)
+                    header:SetAttribute("showParty", i == 1 and showParty)
+                    header:SetAttribute("showRaid", showRaid)
+                    header:SetAttribute("showPlayer", true)
+                    header:SetAttribute("point", pt)
+                    header:SetAttribute("xOffset", xDir * sp)
+                    header:SetAttribute("yOffset", yDir * sp)
+                    header:SetAttribute("groupFilter", tostring(i))
+                    header:SetAttribute("maxColumns", 1)
+                    header:SetAttribute("unitsPerColumn", 5)
+                    header:SetAttribute("initial-width", w)
+                    header:SetAttribute("initial-height", h)
+                    if enabled and (i == 1 or showRaid) then
+                        header:Show()
+                    end
+                end
             end
         end
 
@@ -1034,7 +1319,10 @@ function Frames.ApplyLayout()
 
         Frames.ScanAllHeaders()
         for btn in pairs(State.unitButtons) do
-            btn:SetSize(w, h)
+            if not Fn.IsCombatLocked() then
+                btn:SetSize(w, h)
+            end
+            SyncUnitVisual(btn)
             ApplyButtonBarLayout(btn)
         end
         if _G.C_Timer and _G.C_Timer.After then
@@ -1083,7 +1371,7 @@ function Frames.RefreshTestMode()
         return
     end
     if not Fn.IsCombatLocked() then
-        if State.headers.main then State.headers.main:Hide() end
+        HideRaidGroupHeaders()
         if State.headers.tanks then State.headers.tanks:Hide() end
         if State.headers.pets then State.headers.pets:Hide() end
     end
@@ -1231,6 +1519,318 @@ function Frames.RefreshTestMode()
 end
 
 ---------------------------------------------------------------------------
+-- Druid Stored Energy & Furor Bank Tracker (Player Druid Only)
+---------------------------------------------------------------------------
+
+local FUROR_SPELL_IDS = { 17061, 17060, 17059, 17058, 17056 } -- Rank 5 -> Rank 1
+local FUROR_SPELL_SET = { [17056] = true, [17058] = true, [17059] = true, [17060] = true, [17061] = true }
+
+local function DetectFurorRank()
+    if Fn.PlayerClass() ~= "DRUID" then
+        return 0
+    end
+    -- 1. WoW: Forever talent tree API (C_ClassTalents + C_Traits)
+    if _G.C_ClassTalents and _G.C_ClassTalents.GetActiveConfigID
+        and _G.C_Traits and _G.C_Traits.GetConfigInfo
+        and _G.C_Traits.GetTreeNodes and _G.C_Traits.GetNodeInfo
+        and _G.C_Traits.GetEntryInfo and _G.C_Traits.GetDefinitionInfo then
+        local okCfg, configID = pcall(_G.C_ClassTalents.GetActiveConfigID)
+        configID = okCfg and Fn.SafeNumber(configID) or nil
+        if configID then
+            local okInfo, cfgInfo = pcall(_G.C_Traits.GetConfigInfo, configID)
+            local treeIDs = okInfo and type(cfgInfo) == "table" and cfgInfo.treeIDs
+            if type(treeIDs) == "table" then
+                for t = 1, #treeIDs do
+                    local okNodes, nodeIDs = pcall(_G.C_Traits.GetTreeNodes, treeIDs[t])
+                    if okNodes and type(nodeIDs) == "table" then
+                        for n = 1, #nodeIDs do
+                            local okNode, nodeInfo = pcall(_G.C_Traits.GetNodeInfo, configID, nodeIDs[n])
+                            if okNode and type(nodeInfo) == "table" then
+                                local rank = Fn.SafeNumber(nodeInfo.activeRank) or Fn.SafeNumber(nodeInfo.currentRank) or 0
+                                if rank > 0 then
+                                    local entryID = nodeInfo.activeEntry and nodeInfo.activeEntry.entryID
+                                    if not entryID and type(nodeInfo.entryIDs) == "table" then
+                                        entryID = nodeInfo.entryIDs[1]
+                                    end
+                                    if entryID then
+                                        local okE, entryInfo = pcall(_G.C_Traits.GetEntryInfo, configID, entryID)
+                                        local defID = okE and type(entryInfo) == "table" and entryInfo.definitionID
+                                        if defID then
+                                            local okD, defInfo = pcall(_G.C_Traits.GetDefinitionInfo, defID)
+                                            local spID = okD and type(defInfo) == "table" and Fn.SafeNumber(defInfo.spellID)
+                                            if spID then
+                                                if FUROR_SPELL_SET[spID] then
+                                                    return min(5, rank)
+                                                end
+                                                local spName
+                                                if _G.C_Spell and _G.C_Spell.GetSpellName then
+                                                    local okN, nm = pcall(_G.C_Spell.GetSpellName, spID)
+                                                    spName = okN and Fn.SafeString(nm) or nil
+                                                end
+                                                if spName == "Furor" then
+                                                    return min(5, rank)
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    -- 2. XiusCore SpellCache talent table fallback
+    local sc = Fn.Service and Fn.Service("SpellCache")
+    if sc and sc.GetSnapshot then
+        local okS, snap = pcall(sc.GetSnapshot, sc)
+        if okS and type(snap) == "table" and type(snap.talents) == "table" then
+            local rk = Fn.SafeNumber(snap.talents["Furor"])
+            if rk and rk > 0 then
+                return min(5, rk)
+            end
+        end
+    end
+    -- 3. Known spell fallback (Rank 5 down to Rank 1)
+    if _G.C_SpellBook and _G.C_SpellBook.IsSpellKnown then
+        for i = 1, #FUROR_SPELL_IDS do
+            local okK, known = pcall(_G.C_SpellBook.IsSpellKnown, FUROR_SPELL_IDS[i])
+            if okK and Fn.SafeBool(known, false) then
+                return 6 - i
+            end
+        end
+    elseif _G.IsPlayerSpell then
+        for i = 1, #FUROR_SPELL_IDS do
+            local okK, known = pcall(_G.IsPlayerSpell, FUROR_SPELL_IDS[i])
+            if okK and Fn.SafeBool(known, false) then
+                return 6 - i
+            end
+        end
+    end
+    return 0
+end
+
+local function GetDruidFormKind()
+    if type(_G.GetShapeshiftFormID) == "function" then
+        local okF, formID = pcall(_G.GetShapeshiftFormID)
+        formID = okF and Fn.SafeNumber(formID) or nil
+        if formID == 1 then
+            return "cat"
+        elseif formID == 5 or formID == 8 then
+            return "bear"
+        elseif formID ~= nil then
+            return "other"
+        end
+    end
+    local okP, pType = pcall(UnitPowerType, "player")
+    pType = okP and Fn.SafeNumber(pType) or 0
+    if pType == 3 then
+        return "cat"
+    elseif pType == 1 then
+        return "bear"
+    end
+    return "other"
+end
+
+local function EnsureDruidEnergyState()
+    local de = State.druidEnergy
+    if not de then
+        de = {
+            furorRank = nil,
+            formKind = nil,
+            lastCatEnergy = 0,
+            savedEnergy = 0,
+            maxEnergy = 100,
+            bankStartAt = 0,
+            isAccruing = false,
+            ticker = nil,
+            acc = 0,
+        }
+        State.druidEnergy = de
+    end
+    if de.furorRank == nil then
+        de.furorRank = DetectFurorRank()
+    end
+    return de
+end
+
+local function HasVisiblePlayerButton()
+    for btn in pairs(State.unitButtons) do
+        if btn:IsShown() then
+            local u = btn.GetAttribute and btn:GetAttribute("unit")
+            if u == "player" then
+                return true
+            end
+            if u and _G.UnitIsUnit then
+                local okS, same = pcall(_G.UnitIsUnit, u, "player")
+                if okS and Fn.SafeBool(same, false) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function StopDruidEnergyTicker()
+    local de = State.druidEnergy
+    if de then
+        de.isAccruing = false
+        if de.ticker then
+            de.ticker:SetScript("OnUpdate", nil)
+            de.ticker:Hide()
+        end
+    end
+end
+
+function Frames.GetPlayerStoredEnergy()
+    if Fn.PlayerClass() ~= "DRUID" then
+        return nil, 100
+    end
+    local de = EnsureDruidEnergyState()
+    local okEM, rawEM = pcall(UnitPowerMax, "player", 3)
+    local eMax = (okEM and Fn.SafeNumber(rawEM)) or de.maxEnergy or 100
+    if eMax <= 0 then
+        eMax = 100
+    end
+    de.maxEnergy = eMax
+    if de.formKind == "cat" then
+        local okE, rawE = pcall(UnitPower, "player", 3)
+        local cur = (okE and Fn.SafeNumber(rawE)) or de.lastCatEnergy or 0
+        de.lastCatEnergy = cur
+        return cur, eMax
+    end
+    local rank = de.furorRank or 0
+    if rank <= 0 then
+        return 0, eMax
+    end
+    local retention = min(1, rank * 0.20)
+    local baseBank = (de.savedEnergy or 0) * retention
+    local accrued = 0
+    if de.formKind ~= "bear" and de.bankStartAt and de.bankStartAt > 0 and _G.GetTime then
+        local elapsed = max(0, _G.GetTime() - de.bankStartAt)
+        accrued = elapsed * 10
+    end
+    return min(eMax, baseBank + accrued), eMax
+end
+
+local function RefreshPlayerUnitButtons()
+    for btn in pairs(State.unitButtons) do
+        if btn:IsShown() then
+            local u = btn.GetAttribute and btn:GetAttribute("unit")
+            local isP = (u == "player")
+            if not isP and u and _G.UnitIsUnit then
+                local okS, same = pcall(_G.UnitIsUnit, u, "player")
+                isP = okS and Fn.SafeBool(same, false) or false
+            end
+            if isP then
+                Frames.UpdateUnit(btn, true)
+            end
+        end
+    end
+end
+
+local function OnDruidEnergyTick(self, elapsed)
+    local de = State.druidEnergy
+    if not de then
+        self:SetScript("OnUpdate", nil)
+        self:Hide()
+        return
+    end
+    de.acc = (de.acc or 0) + (elapsed or 0)
+    if de.acc < 0.10 then
+        return
+    end
+    de.acc = 0
+    local db = Fn.DB()
+    if State.testMode or db.enabled == false or db.showPowerBar == false
+        or (db.druidEnergyMode or "stored") ~= "stored"
+        or de.formKind ~= "other" or (de.furorRank or 0) <= 0
+        or not HasVisiblePlayerButton() then
+        StopDruidEnergyTicker()
+        return
+    end
+    local pred, eMax = Frames.GetPlayerStoredEnergy()
+    RefreshPlayerUnitButtons()
+    if not pred or pred >= eMax then
+        StopDruidEnergyTicker()
+    end
+end
+
+function Frames.SyncDruidEnergyTicker()
+    if Fn.PlayerClass() ~= "DRUID" then
+        return
+    end
+    local db = Fn.DB()
+    local de = EnsureDruidEnergyState()
+    if State.testMode or db.enabled == false or db.showPowerBar == false
+        or (db.druidEnergyMode or "stored") ~= "stored"
+        or de.formKind ~= "other" or (de.furorRank or 0) <= 0
+        or not HasVisiblePlayerButton() then
+        StopDruidEnergyTicker()
+        return
+    end
+    local pred, eMax = Frames.GetPlayerStoredEnergy()
+    if not pred or pred >= eMax then
+        StopDruidEnergyTicker()
+        return
+    end
+    if not de.ticker then
+        de.ticker = CreateFrame("Frame")
+        de.ticker:Hide()
+    end
+    de.isAccruing = true
+    de.acc = 0
+    de.ticker:SetScript("OnUpdate", OnDruidEnergyTick)
+    de.ticker:Show()
+end
+
+local function UpdateDruidEnergyOnEvent(event, powerToken)
+    if Fn.PlayerClass() ~= "DRUID" then
+        return
+    end
+    local de = EnsureDruidEnergyState()
+    if event == "PLAYER_ENTERING_WORLD" or event == "TRAIT_CONFIG_UPDATED" or event == "SPELLS_CHANGED" then
+        de.furorRank = DetectFurorRank()
+    end
+    local prevForm = de.formKind
+    local curForm = GetDruidFormKind()
+    de.formKind = curForm
+    local now = (_G.GetTime and _G.GetTime()) or 0
+
+    if curForm == "cat" then
+        if event == "UNIT_POWER_UPDATE" and powerToken and powerToken ~= "ENERGY" then
+            return
+        end
+        local okE, rawE = pcall(UnitPower, "player", 3)
+        local okEM, rawEM = pcall(UnitPowerMax, "player", 3)
+        if okE and Fn.SafeNumber(rawE) then
+            de.lastCatEnergy = Fn.SafeNumber(rawE)
+        end
+        if okEM and Fn.SafeNumber(rawEM) and Fn.SafeNumber(rawEM) > 0 then
+            de.maxEnergy = Fn.SafeNumber(rawEM)
+        end
+        de.savedEnergy = de.lastCatEnergy
+        de.bankStartAt = 0
+        StopDruidEnergyTicker()
+    elseif prevForm == "cat" and curForm ~= "cat" then
+        de.savedEnergy = de.lastCatEnergy or 0
+        de.bankStartAt = (curForm == "other") and now or 0
+        Frames.SyncDruidEnergyTicker()
+    elseif prevForm == "bear" and curForm == "other" then
+        de.bankStartAt = now
+        Frames.SyncDruidEnergyTicker()
+    elseif curForm == "bear" then
+        de.bankStartAt = 0
+        StopDruidEnergyTicker()
+    elseif prevForm == nil then
+        de.bankStartAt = (curForm == "other" and (de.furorRank or 0) > 0) and now or 0
+        Frames.SyncDruidEnergyTicker()
+    end
+end
+
+---------------------------------------------------------------------------
 -- Init & Event Driver
 ---------------------------------------------------------------------------
 
@@ -1244,27 +1844,85 @@ function Frames.Init()
     local tankMover = CreateMover("tanks", "Xius Frames - Main Tanks", "tankAnchor")
     local petMover  = CreateMover("pets", "Xius Frames - Pets", "petAnchor")
 
-    State.headers.main  = CreateSecureHeader("XiusFramesRaidHeader", "SecureGroupHeaderTemplate", mainMover)
+    State.headers.groups = {}
+    for i = 1, 8 do
+        local name = (i == 1) and "XiusFramesRaidHeader" or ("XiusFramesRaidHeader" .. i)
+        State.headers.groups[i] = CreateSecureHeader(name, "SecureGroupHeaderTemplate", mainMover)
+    end
+    State.headers.main  = State.headers.groups[1]
     State.headers.tanks = CreateSecureHeader("XiusFramesTankHeader", "SecureGroupHeaderTemplate", tankMover)
     State.headers.pets  = CreateSecureHeader("XiusFramesPetHeader", "SecureGroupPetHeaderTemplate", petMover)
 
     -- Frame-specific unit/aura/threat/ready-check events only; roster & combat
     -- events are subscribed via XiusCore's RosterBus and CombatGate.
+    -- UNIT_* events are filtered to active group/player tokens so nameplate
+    -- and world-unit aura storms never enter this addon.
     updateFrame = CreateFrame("Frame")
     local events = {
         "PLAYER_ENTERING_WORLD",
-        "UNIT_HEALTH", "UNIT_HEALTH_FREQUENT", "UNIT_MAXHEALTH", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER",
-        "UNIT_DISPLAYPOWER", "UNIT_AURA", "UNIT_HEAL_PREDICTION", "UNIT_ABSORB_AMOUNT_CHANGED",
-        "UNIT_THREAT_SITUATION_UPDATE", "UNIT_NAME_UPDATE", "UNIT_CONNECTION",
         "READY_CHECK", "READY_CHECK_CONFIRM", "READY_CHECK_FINISHED",
         "RAID_TARGET_UPDATE", "INCOMING_RESURRECT_CHANGED",
     }
+    if Fn.PlayerClass() == "DRUID" then
+        events[#events + 1] = "UPDATE_SHAPESHIFT_FORM"
+        events[#events + 1] = "TRAIT_CONFIG_UPDATED"
+        events[#events + 1] = "SPELLS_CHANGED"
+    end
     for i = 1, #events do
         pcall(updateFrame.RegisterEvent, updateFrame, events[i])
     end
+    local unitEvents = {
+        "UNIT_HEALTH", "UNIT_HEALTH_FREQUENT", "UNIT_MAXHEALTH", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER",
+        "UNIT_DISPLAYPOWER", "UNIT_HEAL_PREDICTION", "UNIT_ABSORB_AMOUNT_CHANGED",
+        "UNIT_THREAT_SITUATION_UPDATE", "UNIT_NAME_UPDATE", "UNIT_CONNECTION",
+    }
+    local unitTokens = { "player", "pet", "target" }
+    for i = 1, 4 do
+        unitTokens[#unitTokens + 1] = "party" .. i
+        unitTokens[#unitTokens + 1] = "partypet" .. i
+    end
+    for i = 1, 40 do
+        unitTokens[#unitTokens + 1] = "raid" .. i
+        unitTokens[#unitTokens + 1] = "raidpet" .. i
+    end
+    for i = 1, #unitEvents do
+        local ev = unitEvents[i]
+        if updateFrame.RegisterUnitEvent then
+            local ok = pcall(updateFrame.RegisterUnitEvent, updateFrame, ev, unpack(unitTokens))
+            if not ok then
+                pcall(updateFrame.RegisterEvent, updateFrame, ev)
+            end
+        else
+            pcall(updateFrame.RegisterEvent, updateFrame, ev)
+        end
+    end
+    local ac = Fn.Service and Fn.Service("AuraCache")
+    if ac and ac.EnableGroupAuras then
+        ac:EnableGroupAuras()
+    elseif updateFrame.RegisterUnitEvent then
+        local ok = pcall(updateFrame.RegisterUnitEvent, updateFrame, "UNIT_AURA", unpack(unitTokens))
+        if not ok then
+            pcall(updateFrame.RegisterEvent, updateFrame, "UNIT_AURA")
+        end
+    else
+        pcall(updateFrame.RegisterEvent, updateFrame, "UNIT_AURA")
+    end
 
-    updateFrame:SetScript("OnEvent", function(_, event, unit)
+    updateFrame:SetScript("OnEvent", function(_, event, unit, arg2)
+        if Fn.PlayerClass() == "DRUID" then
+            if event == "UPDATE_SHAPESHIFT_FORM" or event == "TRAIT_CONFIG_UPDATED"
+                or event == "SPELLS_CHANGED" or event == "PLAYER_ENTERING_WORLD" then
+                UpdateDruidEnergyOnEvent(event)
+            elseif (event == "UNIT_DISPLAYPOWER" or event == "UNIT_POWER_UPDATE")
+                and Fn.SafeString(unit) == "player" then
+                UpdateDruidEnergyOnEvent(event, Fn.SafeString(arg2))
+            end
+        end
         if State.testMode or Fn.DB().enabled == false then
+            return
+        end
+        if event == "UPDATE_SHAPESHIFT_FORM" or event == "TRAIT_CONFIG_UPDATED" or event == "SPELLS_CHANGED" then
+            RefreshPlayerUnitButtons()
             return
         end
         if unit then
@@ -1311,5 +1969,8 @@ end
 function Frames.SyncUpdateTicker()
     if updateFrame then
         updateFrame:SetShown(not State.testMode and Fn.DB().enabled ~= false)
+    end
+    if Frames.SyncDruidEnergyTicker then
+        Frames.SyncDruidEnergyTicker()
     end
 end

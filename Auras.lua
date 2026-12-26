@@ -13,6 +13,7 @@ local pcall = pcall
 local lower = string.lower
 local min = math.min
 local max = math.max
+local floor = math.floor
 local CreateFrame = CreateFrame
 local C_UnitAuras = C_UnitAuras
 local C_Secrets = C_Secrets
@@ -106,6 +107,47 @@ local function ReadAuraAtIndex(unit, index, filter)
     return nil, false
 end
 
+local function AuraNumberSize()
+    local size = Fn.DB().auraNumberSize or 8
+    return max(6, min(14, floor(size + 0.5)))
+end
+
+local function StyleAuraNumber(fontString, size)
+    if type(fontString) ~= "table" or type(fontString.SetFont) ~= "function" then
+        return
+    end
+    pcall(fontString.SetFont, fontString, "Fonts\\FRIZQT__.TTF", size, "OUTLINE")
+end
+
+local function CanSetCooldown(cd)
+    if not cd then
+        return false
+    end
+    local restricted = _G.C_RestrictedActions
+    if restricted and type(restricted.CheckAllowProtectedFunctions) == "function" then
+        local ok, allowed = pcall(restricted.CheckAllowProtectedFunctions, cd, true)
+        if ok and allowed == false then
+            return false
+        end
+    end
+    return true
+end
+
+local function StyleAuraIconNumbers(iconFrame)
+    if not iconFrame then
+        return
+    end
+    local size = AuraNumberSize()
+    StyleAuraNumber(iconFrame.count, size)
+    local cd = iconFrame.cd
+    if cd and cd.GetCountdownFontString then
+        local ok, countdown = pcall(cd.GetCountdownFontString, cd)
+        if ok and type(countdown) == "table" then
+            StyleAuraNumber(countdown, size)
+        end
+    end
+end
+
 local function CreateAuraIcon(parent, size)
     local iconFrame = CreateFrame("Frame", nil, parent)
     iconFrame:SetSize(size, size)
@@ -138,6 +180,7 @@ local function CreateAuraIcon(parent, size)
     iconFrame.count = count
 
     iconFrame.bg = bg
+    StyleAuraIconNumbers(iconFrame)
     iconFrame:Hide()
     return iconFrame
 end
@@ -158,6 +201,9 @@ function Auras.InitButton(btn)
 end
 
 local function ApplyIconVisual(slot, info, showTimer, borderColor)
+    if not slot or not info then
+        return
+    end
     slot.tex:SetTexture(info.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
     if borderColor then
         slot.bg:SetColorTexture(borderColor[1], borderColor[2], borderColor[3], 1)
@@ -165,13 +211,22 @@ local function ApplyIconVisual(slot, info, showTimer, borderColor)
         slot.bg:SetColorTexture(0, 0, 0, 0.9)
     end
     if slot.cd then
-        if showTimer and info.duration and info.duration > 0 and info.expires and info.expires > 0 then
-            pcall(slot.cd.SetCooldown, slot.cd, info.expires - info.duration, info.duration)
+        local duration = info.duration
+        local expires = info.expires
+        local canTime = showTimer and not Fn.IsSecret(duration) and not Fn.IsSecret(expires)
+            and type(duration) == "number" and type(expires) == "number"
+            and duration > 0 and expires > 0
+        if canTime then
+            if CanSetCooldown(slot.cd) then
+                pcall(slot.cd.SetCooldown, slot.cd, expires - duration, duration)
+                StyleAuraIconNumbers(slot)
+            end
             slot.cd:Show()
         else
             slot.cd:Hide()
         end
     end
+    StyleAuraIconNumbers(slot)
     if info.count and info.count > 1 then
         slot.count:SetText(tostring(info.count))
         slot.count:Show()

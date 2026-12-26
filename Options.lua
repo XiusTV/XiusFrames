@@ -32,11 +32,22 @@ local SUB_TABS = {
 }
 
 local GROWTH_ITEMS = {
-    { value = "RIGHT_DOWN", text = "Right, then Down" },
-    { value = "DOWN_RIGHT", text = "Down, then Right" },
-    { value = "LEFT_DOWN",  text = "Left, then Down" },
-    { value = "UP_RIGHT",   text = "Up, then Right" },
+    { value = "RIGHT_DOWN", text = "Horizontal, then Right" },
+    { value = "LEFT_DOWN",  text = "Horizontal, then Left" },
+    { value = "DOWN_RIGHT", text = "Vertical, then Right" },
+    { value = "DOWN_LEFT",  text = "Vertical, then Left" },
 }
+
+local function CurrentGrowth(db)
+    local growth = db.growth or "RIGHT_DOWN"
+    if growth == "UP_RIGHT" then
+        return "DOWN_RIGHT"
+    end
+    if growth == "LEFT_DOWN" or growth == "DOWN_LEFT" or growth == "DOWN_RIGHT" or growth == "RIGHT_DOWN" then
+        return growth
+    end
+    return "RIGHT_DOWN"
+end
 
 local COLOR_MODE_ITEMS = {
     { value = "class",    text = "Class Colors" },
@@ -65,6 +76,12 @@ local HEALTH_TEXT_ITEMS = {
 local NAME_MODE_ITEMS = {
     { value = "first", text = "First Name Only" },
     { value = "full",  text = "First & Last Name" },
+}
+
+local DRUID_ENERGY_MODE_ITEMS = {
+    { value = "stored",   text = "Track Stored Energy" },
+    { value = "cat_only", text = "Cat Form Only" },
+    { value = "raw",      text = "Always Show Raw" },
 }
 
 local MOD_ITEMS = {
@@ -146,6 +163,9 @@ local function HookDragTarget(frame, onDrop)
             return true
         end
         return false
+    end
+    if not frame then
+        return
     end
     if frame.HookScript then
         frame:HookScript("OnReceiveDrag", TryDrop)
@@ -253,19 +273,19 @@ local function BuildLayoutTab(api, db)
         Fn.ApplyAll()
     end)
 
-    api:AddSlider("Groups / Columns per Row", 1, 8, 1, function()
+    api:AddSlider("How Many Columns", 1, 8, 1, function()
         return db.groupsPerRow or 5
     end, function(v)
         db.groupsPerRow = floor(v + 0.5)
         Fn.ApplyAll()
-    end)
+    end, "How many groups sit across. 1 grows the groups down. 8 grows them across and is the maximum.")
 
-    api:AddDropdown("Bar Growth Direction", GROWTH_ITEMS, function()
-        return db.growth or "RIGHT_DOWN"
+    api:AddDropdown("Group 1 Layout", GROWTH_ITEMS, function()
+        return CurrentGrowth(db)
     end, function(v)
         db.growth = v
         Fn.ApplyAll()
-    end)
+    end, "Choose whether Group 1 is horizontal or vertical, then whether the next groups go left or right.")
 
     api:AddSlider("Scale", 0.6, 1.5, 0.05, function()
         return db.scale or 1.0
@@ -296,6 +316,15 @@ local function BuildLayoutTab(api, db)
     api:AddCheckbox("Show Main Tanks", function() return db.showTanks == true end, function(v) db.showTanks = v and true or false; Fn.ApplyAll() end)
     api:AddCheckbox("Show Power Bar (Mana / Rage / Energy)", function() return db.showPowerBar ~= false end, function(v) db.showPowerBar = v and true or false; Fn.ApplyAll() end, "Shows each unit's primary resource bar (Mana, Rage, or Energy) at the bottom of the frame.")
     api:AddCheckbox("Show Druid Mana Bar in Form", function() return db.showDruidMana ~= false end, function(v) db.showDruidMana = v and true or false; Fn.ApplyAll() end, "Displays a second Mana bar above Rage/Energy for Druids in Bear or Cat form.")
+    api:AddDropdown("Druid Energy Bar", DRUID_ENERGY_MODE_ITEMS, function()
+        return db.druidEnergyMode or "stored"
+    end, function(v)
+        db.druidEnergyMode = v or "stored"
+        if ns.Frames and ns.Frames.SyncDruidEnergyTicker then
+            ns.Frames.SyncDruidEnergyTicker()
+        end
+        Fn.ApplyAll()
+    end, "Controls the player Druid Energy bar outside Cat Form: Track Stored Energy (Furor bank), Cat Form Only (hidden outside Cat), or Always Show Raw.")
     api:AddCheckbox("Show Role Icons", function() return db.showRoleIcon ~= false end, function(v) db.showRoleIcon = v and true or false; Fn.ApplyAll() end)
     api:AddCheckbox("Show Raid Marks", function() return db.showRaidMark ~= false end, function(v) db.showRaidMark = v and true or false; Fn.ApplyAll() end)
 end
@@ -440,6 +469,13 @@ local function BuildAurasTab(api, db)
         db.showHotTimers = v and true or false
         Fn.ApplyAll()
     end)
+
+    api:AddSlider("HoT / Debuff Number Size", 6, 14, 1, function()
+        return db.auraNumberSize or 8
+    end, function(v)
+        db.auraNumberSize = floor(v + 0.5)
+        Fn.ApplyAll()
+    end, "Size of stack counts and cooldown numbers on HoT and debuff icons.")
 
     api:AddSection("Debuffs & Dispel Border Glows")
     api:AddDropdown("Debuff Display", DEBUFF_MODE_ITEMS, function()
