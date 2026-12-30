@@ -33,6 +33,7 @@ ns.State = {
     testMode = false,
     testSize = 5,
     unitButtons = {},
+    unitMap = {},
     headers = {},
     movers = {},
     blizzHidden = false,
@@ -43,6 +44,7 @@ ns.Fn = {}
 ns.ClickCast = {}
 ns.Auras = {}
 ns.Frames = {}
+ns.ReadyCheck = {}
 ns.Options = {}
 
 local Const = ns.Const
@@ -145,6 +147,19 @@ Const.DEFAULTS = {
     nameLength = 16,
     showReadyCheck = true,
     showRezIcon = true,
+    readyPanel = true,
+    readyKeep = 8,
+    readyFood = true,
+    readyFlask = true,
+    readyElixir = true,
+    readyFort = true,
+    readyMotw = true,
+    readyIntellect = true,
+    readyKings = true,
+    readyMight = true,
+    readyWisdom = true,
+    readyShadow = false,
+    readySpirit = false,
 }
 
 Const.PRESETS = {
@@ -237,7 +252,14 @@ function Fn.IsCombatLocked()
     if gate and type(gate.InLockdown) == "function" then
         return gate:InLockdown()
     end
-    return InCombatLockdown and InCombatLockdown() or false
+    if not InCombatLockdown then
+        return false
+    end
+    local ok, locked = pcall(InCombatLockdown)
+    if not ok or Fn.IsSecret(locked) then
+        return true
+    end
+    return locked and true or false
 end
 
 function Fn.IsSecret(val)
@@ -525,6 +547,9 @@ end
 
 function Fn.ApplyAll()
     Fn.SyncBlizzardFrames()
+    if ns.Frames and ns.Frames.SyncRuntimeEvents then
+        ns.Frames.SyncRuntimeEvents()
+    end
     if ns.Frames and ns.Frames.ApplyLayout then
         ns.Frames.ApplyLayout()
     end
@@ -570,15 +595,22 @@ local function OnPlayerLogin()
     if ns.Frames and ns.Frames.Init then
         ns.Frames.Init()
     end
+    if ns.ReadyCheck and ns.ReadyCheck.Init then
+        ns.ReadyCheck.Init()
+    end
     local core = _G.XiusCore or _G.XiusUI
     if core and type(core.RegisterCallback) == "function" then
         core:RegisterCallback("XIUS_ROSTER_UPDATED", ns, function()
             if not State.testMode and Fn.DB().enabled ~= false and ns.Frames then
-                if ns.Frames.ScanAllHeaders then
-                    ns.Frames.ScanAllHeaders()
-                end
-                if ns.Frames.RefreshAllUnits then
-                    ns.Frames.RefreshAllUnits()
+                if ns.Frames.HandleRosterUpdate then
+                    ns.Frames.HandleRosterUpdate()
+                else
+                    if ns.Frames.ScanAllHeaders then
+                        ns.Frames.ScanAllHeaders()
+                    end
+                    if ns.Frames.RefreshAllUnits then
+                        ns.Frames.RefreshAllUnits()
+                    end
                 end
             end
         end)
@@ -590,10 +622,8 @@ local function OnPlayerLogin()
             if not unit then
                 return
             end
-            for btn in pairs(State.unitButtons) do
-                if btn:IsShown() and btn:GetAttribute("unit") == unit then
-                    ns.Auras.UpdateUnit(btn, unit)
-                end
+            if ns.Frames and ns.Frames.DispatchUnitAura then
+                ns.Frames.DispatchUnitAura(unit)
             end
         end)
     end
@@ -620,6 +650,10 @@ if _G.SlashCmdList then
         elseif cmd == "lock" then
             Fn.SetLocked(true)
             Fn.Print("Frame anchors locked.")
+        elseif cmd == "ready" then
+            if ns.ReadyCheck and ns.ReadyCheck.Start then
+                ns.ReadyCheck.Start(true)
+            end
         elseif cmd == "reset" then
             Fn.ResetDefaults()
         elseif ns.Options and ns.Options.Open then

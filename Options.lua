@@ -198,13 +198,6 @@ local function BuildGeneralTab(api, db)
     api:AddSection("Position & Live Preview")
     api:AddButtonGroup({
         {
-            text = db.locked == false and "Lock Anchors" or "Unlock Anchors",
-            onClick = function()
-                Fn.SetLocked(not db.locked)
-                RefreshPage("general")
-            end,
-        },
-        {
             text = State.testMode and "Exit Test Mode" or "Test 5-Man",
             onClick = function()
                 if State.testMode and State.testSize == 5 then
@@ -554,6 +547,30 @@ local function BuildIndicatorsTab(api, db)
 
     api:AddCheckbox("Ready Check Icons", function() return db.showReadyCheck ~= false end, function(v) db.showReadyCheck = v and true or false; Fn.ApplyAll() end)
     api:AddCheckbox("Resurrection Icons", function() return db.showRezIcon ~= false end, function(v) db.showRezIcon = v and true or false; Fn.ApplyAll() end)
+
+    api:AddSection("Ready Check Panel")
+    api:AddCheckbox("Show Ready Check Panel", function() return db.readyPanel ~= false end, function(v)
+        db.readyPanel = v and true or false
+        if not db.readyPanel and ns.ReadyCheck and ns.ReadyCheck.Hide then
+            ns.ReadyCheck.Hide()
+        end
+    end, "Opens a compact panel during a ready check with each member's answer and missing food, flask, elixir, and raid buffs.")
+    api:AddCheckbox("Check Food", function() return db.readyFood ~= false end, function(v) db.readyFood = v and true or false end, "Flags members who do not have a Well Fed food buff.")
+    api:AddCheckbox("Check Flask", function() return db.readyFlask ~= false end, function(v) db.readyFlask = v and true or false end, "Flags members who do not have a flask buff.")
+    api:AddCheckbox("Check Elixir", function() return db.readyElixir ~= false end, function(v) db.readyElixir = v and true or false end, "Flags members with no elixir when they also have no flask.")
+    api:AddCheckbox("Check Fortitude", function() return db.readyFort ~= false end, function(v) db.readyFort = v and true or false end, "Flags missing Power Word: Fortitude when a priest is in the group.")
+    api:AddCheckbox("Check Mark of the Wild", function() return db.readyMotw ~= false end, function(v) db.readyMotw = v and true or false end, "Flags missing Mark of the Wild when a druid is in the group.")
+    api:AddCheckbox("Check Arcane Intellect", function() return db.readyIntellect ~= false end, function(v) db.readyIntellect = v and true or false end, "Flags missing Arcane Intellect on mana users when a mage is in the group.")
+    api:AddCheckbox("Check Blessing of Kings", function() return db.readyKings ~= false end, function(v) db.readyKings = v and true or false end, "Flags missing Blessing of Kings when a paladin is in the group.")
+    api:AddCheckbox("Check Blessing of Might", function() return db.readyMight ~= false end, function(v) db.readyMight = v and true or false end, "Flags missing Blessing of Might when a paladin is in the group.")
+    api:AddCheckbox("Check Blessing of Wisdom", function() return db.readyWisdom ~= false end, function(v) db.readyWisdom = v and true or false end, "Flags missing Blessing of Wisdom on mana users when a paladin is in the group.")
+    api:AddCheckbox("Check Shadow Protection", function() return db.readyShadow == true end, function(v) db.readyShadow = v and true or false end, "Optional. Flags missing Shadow Protection when a priest is in the group.")
+    api:AddCheckbox("Check Divine Spirit", function() return db.readySpirit == true end, function(v) db.readySpirit = v and true or false end, "Optional. Flags missing Divine Spirit on mana users when a priest is in the group.")
+    api:AddButtonRow("Preview the ready check panel with the current group", "Preview", function()
+        if ns.ReadyCheck and ns.ReadyCheck.Start then
+            ns.ReadyCheck.Start(true)
+        end
+    end, "Opens the ready check panel now. Type /xf ready for the same preview.")
 end
 
 ---------------------------------------------------------------------------

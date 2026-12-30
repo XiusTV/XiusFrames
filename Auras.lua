@@ -347,15 +347,6 @@ function Auras.UpdateUnit(btn, unit)
             end)
         end
     end
-    for i = 1, #btn.hotIcons do
-        local entry = i <= maxHots and scratchHots[i] or nil
-        if entry then
-            ApplyIconVisual(btn.hotIcons[i], entry, showTimers, nil)
-        else
-            btn.hotIcons[i]:Hide()
-        end
-    end
-
     -- 2. Harmful Debuffs & Dispel Border (pre-allocated scratch tables)
     local mode = db.debuffMode or "dispellable"
     local canDispel = Const.CLASS_DISPEL_TYPES[Fn.PlayerClass()]
@@ -405,6 +396,28 @@ function Auras.UpdateUnit(btn, unit)
         end
     end
 
+    local sig = tostring(hotCount) .. ":" .. tostring(debuffCount) .. ":" .. tostring(bestDispelType or "")
+    for i = 1, hotCount do
+        local row = scratchHots[i]
+        sig = sig .. "|" .. tostring(row and row.icon or "") .. ":" .. tostring(row and row.count or "") .. ":" .. tostring(row and row.expires or "")
+    end
+    for i = 1, debuffCount do
+        local row = scratchDebuffs[i]
+        sig = sig .. "|" .. tostring(row and row.icon or "") .. ":" .. tostring(row and row.count or "") .. ":" .. tostring(row and row.expires or "")
+    end
+    if btn._auraSig == sig then
+        return
+    end
+    btn._auraSig = sig
+
+    for i = 1, #btn.hotIcons do
+        local entry = i <= maxHots and scratchHots[i] or nil
+        if entry then
+            ApplyIconVisual(btn.hotIcons[i], entry, showTimers, nil)
+        else
+            btn.hotIcons[i]:Hide()
+        end
+    end
     for i = 1, #btn.debuffIcons do
         local entry = i <= maxDebuffs and scratchDebuffs[i] or nil
         if entry then

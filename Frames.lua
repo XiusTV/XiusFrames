@@ -51,6 +51,46 @@ local BAR_TEXTURES = {
 }
 local ROLE_TEX = "Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES"
 
+-- Module-level reusable calculator for secret-safe incoming heals & absorb shields (Forever 1.60.1)
+local healCalc = nil
+local healCalcFailed = false
+
+local function EnsureHealPredictionCalculator()
+    if healCalc or healCalcFailed then
+        return healCalc
+    end
+    local createFn = _G.CreateUnitHealPredictionCalculator
+    if type(createFn) ~= "function" then
+        healCalcFailed = true
+        return nil
+    end
+    local ok, calc = pcall(createFn)
+    if not ok or not calc or type(calc) == "string" then
+        healCalcFailed = true
+        return nil
+    end
+    local E = _G.Enum
+    if type(E) == "table" then
+        if E.UnitDamageAbsorbClampMode and calc.SetDamageAbsorbClampMode then
+            pcall(calc.SetDamageAbsorbClampMode, calc, E.UnitDamageAbsorbClampMode.MaximumHealth)
+        end
+        if E.UnitHealAbsorbClampMode and calc.SetHealAbsorbClampMode then
+            pcall(calc.SetHealAbsorbClampMode, calc, E.UnitHealAbsorbClampMode.CurrentHealth)
+        end
+        if E.UnitIncomingHealClampMode and calc.SetIncomingHealClampMode then
+            pcall(calc.SetIncomingHealClampMode, calc, E.UnitIncomingHealClampMode.MissingHealth)
+        end
+        if E.UnitHealAbsorbMode and calc.SetHealAbsorbMode then
+            pcall(calc.SetHealAbsorbMode, calc, E.UnitHealAbsorbMode.Total)
+        end
+    end
+    if calc.SetIncomingHealOverflowPercent then
+        pcall(calc.SetIncomingHealOverflowPercent, calc, 1.0)
+    end
+    healCalc = calc
+    return healCalc
+end
+
 local function GetBarTexture()
     local key = Fn.DB().barTexture or "bantobar"
     return BAR_TEXTURES[key] or BAR_TEXTURES.bantobar
@@ -161,6 +201,106 @@ end
 -- Unit Button Visual Builder
 ---------------------------------------------------------------------------
 
+local function ResolveButtonUnit(btn)
+    if not btn then
+        return nil
+    end
+    local unit = (type(_G.SecureButton_GetUnit) == "function" and _G.SecureButton_GetUnit(btn))
+        or (btn.GetAttribute and btn:GetAttribute("unit"))
+    unit = Fn.SafeString(unit)
+    if unit and unit ~= "" then
+        return unit
+    end
+    return nil
+end
+
+local function IsPlayerUnit(unit)
+    if not unit then
+        return false
+    end
+    if unit == "player" then
+        return true
+    end
+    if _G.UnitIsUnit then
+        local okSelf, same = pcall(_G.UnitIsUnit, unit, "player")
+        if okSelf and Fn.SafeBool(same, false) then
+            return true
+        end
+    end
+    return false
+end
+
+local function UnitIsDeadOrGhostSafe(unit)
+    if type(_G.UnitIsDeadOrGhost) == "function" then
+        local ok, dead = pcall(_G.UnitIsDeadOrGhost, unit)
+        if ok then
+            local b = Fn.SafeBool(dead, nil)
+            if b ~= nil then
+                return b
+            end
+        end
+    end
+    local okDead, dead = pcall(UnitIsDead, unit)
+    local okGhost, ghost = pcall(UnitIsGhost, unit)
+    return (okDead and Fn.SafeBool(dead, false)) or (okGhost and Fn.SafeBool(ghost, false)) or false
+end
+
+local function AddButtonToUnitMap(map, unit, btn)
+    local bucket = map[unit]
+    if not bucket then
+        map[unit] = { btn }
+        return
+    end
+    for i = 1, #bucket do
+        if bucket[i] == btn then
+            return
+        end
+    end
+    bucket[#bucket + 1] = btn
+end
+
+function Frames.RebuildUnitMap()
+    local map = State.unitMap
+    if not map then
+        map = {}
+        State.unitMap = map
+    else
+        Fn.Wipe(map)
+    end
+    for btn in pairs(State.unitButtons) do
+        local unit = ResolveButtonUnit(btn)
+        if unit and btn:IsShown() then
+            btn.unit = unit
+            AddButtonToUnitMap(map, unit, btn)
+            if unit ~= "player" and IsPlayerUnit(unit) then
+                AddButtonToUnitMap(map, "player", btn)
+            end
+        else
+            btn.unit = unit
+        end
+    end
+    return map
+end
+
+function Frames.DispatchUnitAura(unit)
+    if not unit then
+        return
+    end
+    local buttons = State.unitMap and State.unitMap[unit]
+    if not buttons then
+        return
+    end
+    for i = 1, #buttons do
+        local btn = buttons[i]
+        if btn and btn:IsShown() then
+            local liveUnit = ResolveButtonUnit(btn)
+            if liveUnit and (liveUnit == unit or (unit == "player" and IsPlayerUnit(liveUnit))) then
+                Auras.UpdateUnit(btn, liveUnit)
+            end
+        end
+    end
+end
+
 local function CreateVisualRoot(btn, isMock)
     if isMock then
         return btn
@@ -185,11 +325,19 @@ local function CreateVisualRoot(btn, isMock)
             if self.visual then
                 self.visual:Show()
             end
+            self._auraSig = nil
+            Frames.RebuildUnitMap()
+            if self._xiusBuilt and self.health then
+                Frames.UpdateUnit(self)
+            end
         end)
         btn:HookScript("OnHide", function(self)
             if self.visual then
                 self.visual:Hide()
             end
+            self._auraSig = nil
+            self.unit = nil
+            Frames.RebuildUnitMap()
         end)
     end
     return visual
@@ -243,17 +391,30 @@ function Frames.SetupUnitButton(btn, isMock)
     health:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", -1, db.showPowerBar and (db.powerHeight + 2) or 1)
     health:SetMinMaxValues(0, 1)
     health:SetValue(1)
+    if health.SetClipsChildren then
+        health:SetClipsChildren(true)
+    end
     btn.health = health
 
-    local healPred = health:CreateTexture(nil, "ARTWORK", nil, 1)
-    healPred:SetTexture(barTex)
-    healPred:SetVertexColor(0.25, 0.92, 0.45, 0.48)
+    local healPred = CreateFrame("StatusBar", nil, health)
+    healPred:SetStatusBarTexture(barTex)
+    healPred:SetStatusBarColor(0.25, 0.92, 0.45, 0.48)
+    healPred:SetFrameLevel((health:GetFrameLevel() or 1) + 1)
+    healPred:SetMinMaxValues(0, 1)
+    healPred:SetValue(0)
     healPred:Hide()
     btn.healPred = healPred
 
-    local absorb = health:CreateTexture(nil, "ARTWORK", nil, 2)
-    absorb:SetTexture(barTex)
-    absorb:SetVertexColor(0.45, 0.85, 1.00, 0.55)
+    local absorb = CreateFrame("StatusBar", nil, health)
+    absorb:SetStatusBarTexture(barTex)
+    absorb:SetStatusBarColor(0.45, 0.85, 1.00, 0.55)
+    absorb:SetFrameLevel((health:GetFrameLevel() or 1) + 2)
+    absorb:SetAllPoints(health)
+    if absorb.SetReverseFill then
+        absorb:SetReverseFill(true)
+    end
+    absorb:SetMinMaxValues(0, 1)
+    absorb:SetValue(0)
     absorb:Hide()
     btn.absorb = absorb
 
@@ -392,12 +553,18 @@ function Frames.SetupUnitButton(btn, isMock)
             end
         end)
         btn:HookScript("OnAttributeChanged", function(self, name)
-            if name == "unit" then
-                Frames.UpdateUnit(self)
+            if name == "unit" or name == "unitsuffix" then
+                self._auraSig = nil
+                self.unit = ResolveButtonUnit(self)
+                Frames.RebuildUnitMap()
+                if self:IsShown() then
+                    Frames.UpdateUnit(self)
+                end
             end
         end)
         State.unitButtons[btn] = true
         CC.ApplyToButton(btn)
+        Frames.RebuildUnitMap()
     else
         btn:EnableMouse(true)
         btn:SetScript("OnEnter", function(self)
@@ -439,8 +606,8 @@ local function ApplyButtonBarLayout(btn, showAltPower)
         if btn.altPower then
             btn.altPower:SetStatusBarTexture(barTex)
         end
-        btn.healPred:SetTexture(barTex)
-        btn.absorb:SetTexture(barTex)
+        btn.healPred:SetStatusBarTexture(barTex)
+        btn.absorb:SetStatusBarTexture(barTex)
     end
     local root = btn.visual or btn
     btn.health:ClearAllPoints()
@@ -494,9 +661,9 @@ function Frames.UpdateUnit(btn, skipAuras)
     if not btn or not btn._xiusBuilt then
         return
     end
-    local unit = (type(_G.SecureButton_GetUnit) == "function" and _G.SecureButton_GetUnit(btn))
-        or (btn.GetAttribute and btn:GetAttribute("unit"))
+    local unit = ResolveButtonUnit(btn)
     if not unit or not (UnitExists and UnitExists(unit)) then
+        btn.unit = unit
         return
     end
     btn.unit = unit
@@ -516,12 +683,16 @@ function Frames.UpdateUnit(btn, skipAuras)
 
     local okConn, connected = pcall(UnitIsConnected, unit)
     connected = (not okConn) or Fn.SafeBool(connected, true)
-    local okDead, dead = pcall(UnitIsDead, unit)
-    dead = okDead and Fn.SafeBool(dead, false) or false
-    local okGhost, ghost = pcall(UnitIsGhost, unit)
-    ghost = okGhost and Fn.SafeBool(ghost, false) or false
+    local isDeadOrGhost = UnitIsDeadOrGhostSafe(unit)
+    local ghost = false
+    local dead = false
+    if isDeadOrGhost then
+        local okGhost, g = pcall(UnitIsGhost, unit)
+        ghost = okGhost and Fn.SafeBool(g, false) or false
+        dead = not ghost
+    end
 
-    if dead then
+    if isDeadOrGhost then
         btn.health:SetMinMaxValues(0, 1)
         btn.health:SetValue(0)
     elseif hasPlainHp then
@@ -536,7 +707,7 @@ function Frames.UpdateUnit(btn, skipAuras)
         btn.health:SetValue(1)
     end
 
-    if not connected or dead or ghost then
+    if not connected or isDeadOrGhost then
         btn.health:SetStatusBarColor(0.28, 0.28, 0.30, 1)
     elseif db.colorMode == "dark" then
         btn.health:SetStatusBarColor(0.18, 0.20, 0.24, 1)
@@ -547,44 +718,93 @@ function Frames.UpdateUnit(btn, skipAuras)
         btn.health:SetStatusBarColor(cr, cg, cb, 1)
     end
 
-    -- Incoming Heals & Absorbs
-    local barW = btn.health:GetWidth() or (db.width - 2)
-    local fillX = barW * pct
-    if hasPlainHp and db.showIncomingHeals and not dead and not ghost and type(UnitGetIncomingHeals) == "function" then
-        local okI, inc = pcall(UnitGetIncomingHeals, unit)
-        inc = (okI and Fn.SafeNumber(inc, 0)) or 0
-        if inc > 0 then
-            local incW = min(barW - fillX, barW * (inc / maxHp))
-            if incW > 1 then
-                btn.healPred:ClearAllPoints()
-                btn.healPred:SetPoint("TOPLEFT", btn.health, "TOPLEFT", fillX, 0)
-                btn.healPred:SetPoint("BOTTOMLEFT", btn.health, "BOTTOMLEFT", fillX, 0)
-                btn.healPred:SetWidth(incW)
-                btn.healPred:Show()
+    -- Incoming Heals & Absorbs (secret-safe via CreateUnitHealPredictionCalculator + StatusBar)
+    local barW = Fn.SafeNumber(btn.health:GetWidth(), nil) or (db.width - 2)
+    local healthTex = btn.health:GetStatusBarTexture()
+    local wantHeals = db.showIncomingHeals and connected and not isDeadOrGhost
+    local wantAbsorbs = db.showAbsorbs and connected and not isDeadOrGhost
+    local maxForPred = hasPlainHp and maxHp or (okM and rawMaxHp or nil)
+
+    if (wantHeals or wantAbsorbs) and maxForPred ~= nil then
+        local calc = EnsureHealPredictionCalculator()
+        local detailFn = _G.UnitGetDetailedHealPrediction
+        if calc and type(detailFn) == "function" then
+            if calc.ResetPredictedValues then
+                pcall(calc.ResetPredictedValues, calc)
+            end
+            local okDet = pcall(detailFn, unit, "player", calc)
+            if okDet then
+                if wantHeals and calc.GetIncomingHeals and healthTex then
+                    local okInc, incTotal = pcall(calc.GetIncomingHeals, calc)
+                    if okInc and incTotal ~= nil then
+                        btn.healPred:ClearAllPoints()
+                        btn.healPred:SetPoint("TOPLEFT", healthTex, "TOPRIGHT", 0, 0)
+                        btn.healPred:SetPoint("BOTTOMLEFT", healthTex, "BOTTOMRIGHT", 0, 0)
+                        btn.healPred:SetWidth(barW)
+                        pcall(btn.healPred.SetMinMaxValues, btn.healPred, 0, maxForPred)
+                        pcall(btn.healPred.SetValue, btn.healPred, incTotal)
+                        btn.healPred:Show()
+                    else
+                        btn.healPred:Hide()
+                    end
+                else
+                    btn.healPred:Hide()
+                end
+
+                if wantAbsorbs and calc.GetDamageAbsorbs then
+                    local okAbs, absTotal = pcall(calc.GetDamageAbsorbs, calc)
+                    if okAbs and absTotal ~= nil then
+                        pcall(btn.absorb.SetMinMaxValues, btn.absorb, 0, maxForPred)
+                        pcall(btn.absorb.SetValue, btn.absorb, absTotal)
+                        btn.absorb:Show()
+                    else
+                        btn.absorb:Hide()
+                    end
+                else
+                    btn.absorb:Hide()
+                end
+            else
+                btn.healPred:Hide()
+                btn.absorb:Hide()
+            end
+        elseif hasPlainHp then
+            if wantHeals and type(UnitGetIncomingHeals) == "function" and healthTex then
+                local okI, inc = pcall(UnitGetIncomingHeals, unit)
+                inc = (okI and Fn.SafeNumber(inc, 0)) or 0
+                if inc > 0 then
+                    btn.healPred:ClearAllPoints()
+                    btn.healPred:SetPoint("TOPLEFT", healthTex, "TOPRIGHT", 0, 0)
+                    btn.healPred:SetPoint("BOTTOMLEFT", healthTex, "BOTTOMRIGHT", 0, 0)
+                    btn.healPred:SetWidth(barW)
+                    btn.healPred:SetMinMaxValues(0, maxHp)
+                    btn.healPred:SetValue(inc)
+                    btn.healPred:Show()
+                else
+                    btn.healPred:Hide()
+                end
             else
                 btn.healPred:Hide()
             end
+
+            if wantAbsorbs and type(UnitGetTotalAbsorbs) == "function" then
+                local okA, absVal = pcall(UnitGetTotalAbsorbs, unit)
+                absVal = (okA and Fn.SafeNumber(absVal, 0)) or 0
+                if absVal > 0 then
+                    btn.absorb:SetMinMaxValues(0, maxHp)
+                    btn.absorb:SetValue(absVal)
+                    btn.absorb:Show()
+                else
+                    btn.absorb:Hide()
+                end
+            else
+                btn.absorb:Hide()
+            end
         else
             btn.healPred:Hide()
-        end
-    else
-        btn.healPred:Hide()
-    end
-
-    if hasPlainHp and db.showAbsorbs and not dead and not ghost and type(UnitGetTotalAbsorbs) == "function" then
-        local okA, absVal = pcall(UnitGetTotalAbsorbs, unit)
-        absVal = (okA and Fn.SafeNumber(absVal, 0)) or 0
-        if absVal > 0 then
-            local absW = min(barW, max(2, barW * (absVal / maxHp)))
-            btn.absorb:ClearAllPoints()
-            btn.absorb:SetPoint("TOPRIGHT", btn.health, "TOPRIGHT", 0, 0)
-            btn.absorb:SetPoint("BOTTOMRIGHT", btn.health, "BOTTOMRIGHT", 0, 0)
-            btn.absorb:SetWidth(absW)
-            btn.absorb:Show()
-        else
             btn.absorb:Hide()
         end
     else
+        btn.healPred:Hide()
         btn.absorb:Hide()
     end
 
@@ -760,7 +980,7 @@ function Frames.UpdateUnit(btn, skipAuras)
     end
 
     -- Incoming Rez
-    if db.showRezIcon and type(UnitHasIncomingResurrection) == "function" then
+    if db.showRezIcon and isDeadOrGhost and type(UnitHasIncomingResurrection) == "function" then
         local okRZ, hasRez = pcall(UnitHasIncomingResurrection, unit)
         if okRZ and Fn.SafeBool(hasRez, false) then
             btn.rezIcon:Show()
@@ -835,21 +1055,6 @@ local function SpellRangeResult(spell, unit)
         end
     end
     return nil
-end
-
-local function UnitIsDeadOrGhostSafe(unit)
-    if type(_G.UnitIsDeadOrGhost) == "function" then
-        local ok, dead = pcall(_G.UnitIsDeadOrGhost, unit)
-        if ok then
-            local b = Fn.SafeBool(dead, nil)
-            if b ~= nil then
-                return b
-            end
-        end
-    end
-    local okDead, dead = pcall(UnitIsDead, unit)
-    local okGhost, ghost = pcall(UnitIsGhost, unit)
-    return (okDead and Fn.SafeBool(dead, false)) or (okGhost and Fn.SafeBool(ghost, false)) or false
 end
 
 local function GroupRangeResult(unit)
@@ -952,11 +1157,8 @@ function Frames.UpdateRange(btn, unit)
         SetUnitFrameAlpha(btn, 1)
         return
     end
-    unit = unit
-        or (type(_G.SecureButton_GetUnit) == "function" and _G.SecureButton_GetUnit(btn))
-        or (btn.GetAttribute and btn:GetAttribute("unit"))
-        or btn.unit
-    if not unit or unit == "player" then
+    unit = unit or ResolveButtonUnit(btn)
+    if not unit or IsPlayerUnit(unit) then
         SetUnitFrameAlpha(btn, 1)
         return
     end
@@ -1169,11 +1371,13 @@ local function CreateSecureHeader(name, template, mover)
     header:SetAttribute("initialConfigFunction", format("self:SetWidth(%d); self:SetHeight(%d)", w, h))
     header:HookScript("OnEvent", function()
         Frames.ScanHeaderChildren(header)
+        Frames.RebuildUnitMap()
+        Frames.SyncUpdateTicker()
     end)
     return header
 end
 
-function Frames.ScanHeaderChildren(header)
+function Frames.ScanHeaderChildren(header, skipUpdate)
     if not header or not header.GetAttribute then
         return
     end
@@ -1190,7 +1394,7 @@ function Frames.ScanHeaderChildren(header)
         end
         if not child._xiusBuilt then
             if Fn.IsCombatLocked() then
-                Fn.RunOutOfCombat("unitSetup", Frames.ScanAllHeaders)
+                Fn.RunOutOfCombat("unitSetup", Frames.HandleRosterUpdate)
             else
                 child:SetSize(w, bh)
                 Frames.SetupUnitButton(child, false)
@@ -1198,7 +1402,7 @@ function Frames.ScanHeaderChildren(header)
         end
         if child._xiusBuilt then
             SyncUnitVisual(child)
-            if child:IsShown() then
+            if not skipUpdate and child:IsShown() then
                 Frames.UpdateUnit(child)
             end
         end
@@ -1206,17 +1410,27 @@ function Frames.ScanHeaderChildren(header)
     end
 end
 
-function Frames.ScanAllHeaders()
+function Frames.ScanAllHeaders(skipUpdate)
     local groups = State.headers.groups
     if groups then
         for i = 1, 8 do
-            Frames.ScanHeaderChildren(groups[i])
+            Frames.ScanHeaderChildren(groups[i], skipUpdate)
         end
     else
-        Frames.ScanHeaderChildren(State.headers.main)
+        Frames.ScanHeaderChildren(State.headers.main, skipUpdate)
     end
-    Frames.ScanHeaderChildren(State.headers.tanks)
-    Frames.ScanHeaderChildren(State.headers.pets)
+    Frames.ScanHeaderChildren(State.headers.tanks, skipUpdate)
+    Frames.ScanHeaderChildren(State.headers.pets, skipUpdate)
+    Frames.RebuildUnitMap()
+end
+
+function Frames.HandleRosterUpdate()
+    if State.testMode or Fn.DB().enabled == false then
+        return
+    end
+    Frames.ScanAllHeaders(true)
+    Frames.RefreshAllUnits()
+    Frames.SyncUpdateTicker()
 end
 
 local function ClearHeaderChildPoints(header)
@@ -1422,21 +1636,21 @@ function Frames.RefreshTestMode()
             end
 
             local barW = w - 2
-            if db.showIncomingHeals and not m.dead and m.inc and m.inc > 0 then
-                local fx = barW * m.hp
+            local healthTex = btn.health:GetStatusBarTexture()
+            if db.showIncomingHeals and not m.dead and m.inc and m.inc > 0 and healthTex then
                 btn.healPred:ClearAllPoints()
-                btn.healPred:SetPoint("TOPLEFT", btn.health, "TOPLEFT", fx, 0)
-                btn.healPred:SetPoint("BOTTOMLEFT", btn.health, "BOTTOMLEFT", fx, 0)
-                btn.healPred:SetWidth(min(barW - fx, barW * m.inc))
+                btn.healPred:SetPoint("TOPLEFT", healthTex, "TOPRIGHT", 0, 0)
+                btn.healPred:SetPoint("BOTTOMLEFT", healthTex, "BOTTOMRIGHT", 0, 0)
+                btn.healPred:SetWidth(barW)
+                btn.healPred:SetMinMaxValues(0, 1)
+                btn.healPred:SetValue(m.inc)
                 btn.healPred:Show()
             else
                 btn.healPred:Hide()
             end
             if db.showAbsorbs and not m.dead and m.abs and m.abs > 0 then
-                btn.absorb:ClearAllPoints()
-                btn.absorb:SetPoint("TOPRIGHT", btn.health, "TOPRIGHT", 0, 0)
-                btn.absorb:SetPoint("BOTTOMRIGHT", btn.health, "BOTTOMRIGHT", 0, 0)
-                btn.absorb:SetWidth(barW * m.abs)
+                btn.absorb:SetMinMaxValues(0, 1)
+                btn.absorb:SetValue(m.abs)
                 btn.absorb:Show()
             else
                 btn.absorb:Hide()
@@ -1658,15 +1872,9 @@ end
 local function HasVisiblePlayerButton()
     for btn in pairs(State.unitButtons) do
         if btn:IsShown() then
-            local u = btn.GetAttribute and btn:GetAttribute("unit")
-            if u == "player" then
+            local u = ResolveButtonUnit(btn)
+            if IsPlayerUnit(u) then
                 return true
-            end
-            if u and _G.UnitIsUnit then
-                local okS, same = pcall(_G.UnitIsUnit, u, "player")
-                if okS and Fn.SafeBool(same, false) then
-                    return true
-                end
             end
         end
     end
@@ -1718,13 +1926,8 @@ end
 local function RefreshPlayerUnitButtons()
     for btn in pairs(State.unitButtons) do
         if btn:IsShown() then
-            local u = btn.GetAttribute and btn:GetAttribute("unit")
-            local isP = (u == "player")
-            if not isP and u and _G.UnitIsUnit then
-                local okS, same = pcall(_G.UnitIsUnit, u, "player")
-                isP = okS and Fn.SafeBool(same, false) or false
-            end
-            if isP then
+            local u = ResolveButtonUnit(btn)
+            if IsPlayerUnit(u) then
                 Frames.UpdateUnit(btn, true)
             end
         end
@@ -1858,55 +2061,7 @@ function Frames.Init()
     -- UNIT_* events are filtered to active group/player tokens so nameplate
     -- and world-unit aura storms never enter this addon.
     updateFrame = CreateFrame("Frame")
-    local events = {
-        "PLAYER_ENTERING_WORLD",
-        "READY_CHECK", "READY_CHECK_CONFIRM", "READY_CHECK_FINISHED",
-        "RAID_TARGET_UPDATE", "INCOMING_RESURRECT_CHANGED",
-    }
-    if Fn.PlayerClass() == "DRUID" then
-        events[#events + 1] = "UPDATE_SHAPESHIFT_FORM"
-        events[#events + 1] = "TRAIT_CONFIG_UPDATED"
-        events[#events + 1] = "SPELLS_CHANGED"
-    end
-    for i = 1, #events do
-        pcall(updateFrame.RegisterEvent, updateFrame, events[i])
-    end
-    local unitEvents = {
-        "UNIT_HEALTH", "UNIT_HEALTH_FREQUENT", "UNIT_MAXHEALTH", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER",
-        "UNIT_DISPLAYPOWER", "UNIT_HEAL_PREDICTION", "UNIT_ABSORB_AMOUNT_CHANGED",
-        "UNIT_THREAT_SITUATION_UPDATE", "UNIT_NAME_UPDATE", "UNIT_CONNECTION",
-    }
-    local unitTokens = { "player", "pet", "target" }
-    for i = 1, 4 do
-        unitTokens[#unitTokens + 1] = "party" .. i
-        unitTokens[#unitTokens + 1] = "partypet" .. i
-    end
-    for i = 1, 40 do
-        unitTokens[#unitTokens + 1] = "raid" .. i
-        unitTokens[#unitTokens + 1] = "raidpet" .. i
-    end
-    for i = 1, #unitEvents do
-        local ev = unitEvents[i]
-        if updateFrame.RegisterUnitEvent then
-            local ok = pcall(updateFrame.RegisterUnitEvent, updateFrame, ev, unpack(unitTokens))
-            if not ok then
-                pcall(updateFrame.RegisterEvent, updateFrame, ev)
-            end
-        else
-            pcall(updateFrame.RegisterEvent, updateFrame, ev)
-        end
-    end
-    local ac = Fn.Service and Fn.Service("AuraCache")
-    if ac and ac.EnableGroupAuras then
-        ac:EnableGroupAuras()
-    elseif updateFrame.RegisterUnitEvent then
-        local ok = pcall(updateFrame.RegisterUnitEvent, updateFrame, "UNIT_AURA", unpack(unitTokens))
-        if not ok then
-            pcall(updateFrame.RegisterEvent, updateFrame, "UNIT_AURA")
-        end
-    else
-        pcall(updateFrame.RegisterEvent, updateFrame, "UNIT_AURA")
-    end
+    Frames.BindRuntimeEvents()
 
     updateFrame:SetScript("OnEvent", function(_, event, unit, arg2)
         if Fn.PlayerClass() == "DRUID" then
@@ -1921,6 +2076,12 @@ function Frames.Init()
         if State.testMode or Fn.DB().enabled == false then
             return
         end
+        if event == "GROUP_ROSTER_UPDATE" or event == "RAID_ROSTER_UPDATE"
+            or event == "GROUP_JOINED" or event == "GROUP_LEFT"
+            or event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then
+            Frames.HandleRosterUpdate()
+            return
+        end
         if event == "UPDATE_SHAPESHIFT_FORM" or event == "TRAIT_CONFIG_UPDATED" or event == "SPELLS_CHANGED" then
             RefreshPlayerUnitButtons()
             return
@@ -1930,14 +2091,22 @@ function Frames.Init()
             if not unit then
                 return
             end
-            for btn in pairs(State.unitButtons) do
-                if btn:IsShown() and btn:GetAttribute("unit") == unit then
-                    if event == "UNIT_AURA" then
-                        Auras.UpdateUnit(btn, unit)
-                    elseif event == "UNIT_THREAT_SITUATION_UPDATE" then
-                        Frames.UpdateThreat(btn, unit)
-                    else
-                        Frames.UpdateUnit(btn, true)
+            local buttons = State.unitMap and State.unitMap[unit]
+            if not buttons then
+                return
+            end
+            for i = 1, #buttons do
+                local btn = buttons[i]
+                if btn and btn:IsShown() then
+                    local liveUnit = ResolveButtonUnit(btn)
+                    if liveUnit and (liveUnit == unit or (unit == "player" and IsPlayerUnit(liveUnit))) then
+                        if event == "UNIT_AURA" then
+                            Auras.UpdateUnit(btn, liveUnit)
+                        elseif event == "UNIT_THREAT_SITUATION_UPDATE" then
+                            Frames.UpdateThreat(btn, liveUnit)
+                        else
+                            Frames.UpdateUnit(btn, true)
+                        end
                     end
                 end
             end
@@ -1948,7 +2117,7 @@ function Frames.Init()
 
     local acc = 0
     updateFrame:SetScript("OnUpdate", function(self, elapsed)
-        if State.testMode or Fn.DB().enabled == false then
+        if State.testMode or Fn.DB().enabled == false or Fn.DB().showRangeFade == false or not IsInGroup() then
             self:Hide()
             return
         end
@@ -1963,12 +2132,82 @@ function Frames.Init()
             end
         end
     end)
-    updateFrame:SetShown(not State.testMode and Fn.DB().enabled ~= false)
+    Frames.SyncRuntimeEvents()
+end
+
+function Frames.BindRuntimeEvents()
+    if not updateFrame then
+        return
+    end
+    local events = {
+        "PLAYER_ENTERING_WORLD",
+        "GROUP_ROSTER_UPDATE",
+        "RAID_ROSTER_UPDATE",
+        "GROUP_JOINED",
+        "GROUP_LEFT",
+        "PLAYER_REGEN_ENABLED",
+        "READY_CHECK", "READY_CHECK_CONFIRM", "READY_CHECK_FINISHED",
+        "RAID_TARGET_UPDATE", "INCOMING_RESURRECT_CHANGED",
+    }
+    if Fn.PlayerClass() == "DRUID" then
+        events[#events + 1] = "UPDATE_SHAPESHIFT_FORM"
+        events[#events + 1] = "TRAIT_CONFIG_UPDATED"
+        events[#events + 1] = "SPELLS_CHANGED"
+    end
+    for i = 1, #events do
+        pcall(updateFrame.RegisterEvent, updateFrame, events[i])
+    end
+    -- RegisterUnitEvent only accepts up to 2 unit tokens per frame in WoW,
+    -- which previously dropped all party1..4 and raid1..40 events. Register
+    -- directly and filter in O(1) via State.unitMap[unit].
+    local unitEvents = {
+        "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_FLAGS", "UNIT_CONNECTION", "UNIT_PHASE",
+        "UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER",
+        "UNIT_HEAL_PREDICTION", "UNIT_ABSORB_AMOUNT_CHANGED",
+        "UNIT_THREAT_SITUATION_UPDATE", "UNIT_NAME_UPDATE",
+    }
+    for i = 1, #unitEvents do
+        pcall(updateFrame.RegisterEvent, updateFrame, unitEvents[i])
+    end
+    local ac = Fn.Service and Fn.Service("AuraCache")
+    if ac and ac.EnableGroupAuras then
+        ac:EnableGroupAuras()
+    else
+        pcall(updateFrame.RegisterEvent, updateFrame, "UNIT_AURA")
+    end
+    Frames._runtimeOn = true
+end
+
+function Frames.UnbindRuntimeEvents()
+    if not updateFrame then
+        return
+    end
+    if updateFrame.UnregisterAllEvents then
+        updateFrame:UnregisterAllEvents()
+    end
+    updateFrame:Hide()
+    local ac = Fn.Service and Fn.Service("AuraCache")
+    if ac and ac.DisableGroupAuras then
+        ac:DisableGroupAuras()
+    end
+    Frames._runtimeOn = false
+end
+
+function Frames.SyncRuntimeEvents()
+    local on = State.testMode or Fn.DB().enabled ~= false
+    if on then
+        if not Frames._runtimeOn then
+            Frames.BindRuntimeEvents()
+        end
+    elseif Frames._runtimeOn ~= false then
+        Frames.UnbindRuntimeEvents()
+    end
+    Frames.SyncUpdateTicker()
 end
 
 function Frames.SyncUpdateTicker()
     if updateFrame then
-        updateFrame:SetShown(not State.testMode and Fn.DB().enabled ~= false)
+        updateFrame:SetShown(not State.testMode and Fn.DB().enabled ~= false and Fn.DB().showRangeFade ~= false and IsInGroup())
     end
     if Frames.SyncDruidEnergyTicker then
         Frames.SyncDruidEnergyTicker()

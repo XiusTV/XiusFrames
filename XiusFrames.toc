@@ -2,7 +2,7 @@
 ## Title: |cffFFD100Xius|r Frames
 ## Notes: Lightweight party, raid, tank, and pet unit frames with click-casting and HoT/debuff tracking powered by Xius Core. Type /xf
 ## Author: Xius
-## Version: 1.1.0
+## Version: 1.2.0
 ## IconTexture: Interface\Icons\Spell_Holy_FlashHeal
 ## LoadSavedVariablesFirst: 1
 ## SavedVariables: XiusFramesDB
@@ -15,4 +15,5 @@ Core.lua
 ClickCast.lua
 Auras.lua
 Frames.lua
+ReadyCheck.lua
 Options.lua
