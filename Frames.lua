@@ -1797,8 +1797,8 @@ local function DetectFurorRank()
     end
     -- 2. XiusCore SpellCache talent table fallback
     local sc = Fn.Service and Fn.Service("SpellCache")
-    if sc and sc.GetSnapshot then
-        local okS, snap = pcall(sc.GetSnapshot, sc)
+    if sc and sc.Get then
+        local okS, snap = pcall(sc.Get, sc)
         if okS and type(snap) == "table" and type(snap.talents) == "table" then
             local rk = Fn.SafeNumber(snap.talents["Furor"])
             if rk and rk > 0 then
@@ -2078,7 +2078,7 @@ function Frames.Init()
         end
         if event == "GROUP_ROSTER_UPDATE" or event == "RAID_ROSTER_UPDATE"
             or event == "GROUP_JOINED" or event == "GROUP_LEFT"
-            or event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then
+            or event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_REGEN_ENABLED" then
             Frames.HandleRosterUpdate()
             return
         end
@@ -2141,6 +2141,7 @@ function Frames.BindRuntimeEvents()
     end
     local events = {
         "PLAYER_ENTERING_WORLD",
+        "ZONE_CHANGED_NEW_AREA",
         "GROUP_ROSTER_UPDATE",
         "RAID_ROSTER_UPDATE",
         "GROUP_JOINED",
@@ -2171,7 +2172,7 @@ function Frames.BindRuntimeEvents()
     end
     local ac = Fn.Service and Fn.Service("AuraCache")
     if ac and ac.EnableGroupAuras then
-        ac:EnableGroupAuras()
+        ac:EnableGroupAuras(Frames)
     else
         pcall(updateFrame.RegisterEvent, updateFrame, "UNIT_AURA")
     end
@@ -2188,7 +2189,7 @@ function Frames.UnbindRuntimeEvents()
     updateFrame:Hide()
     local ac = Fn.Service and Fn.Service("AuraCache")
     if ac and ac.DisableGroupAuras then
-        ac:DisableGroupAuras()
+        ac:DisableGroupAuras(Frames)
     end
     Frames._runtimeOn = false
 end
@@ -2212,4 +2213,18 @@ function Frames.SyncUpdateTicker()
     if Frames.SyncDruidEnergyTicker then
         Frames.SyncDruidEnergyTicker()
     end
+end
+
+if _G.XiusCore and type(_G.XiusCore.RegisterThemeCallback) == "function" then
+    _G.XiusCore:RegisterThemeCallback("XiusFrames_Theme", function()
+        if _G.InCombatLockdown and _G.InCombatLockdown() then
+            return
+        end
+        if type(Frames.ApplyLayout) == "function" then
+            pcall(Frames.ApplyLayout)
+        end
+        if type(Frames.UpdateAllUnits) == "function" then
+            pcall(Frames.UpdateAllUnits)
+        end
+    end)
 end

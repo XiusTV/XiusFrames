@@ -555,6 +555,10 @@ local function BuildIndicatorsTab(api, db)
             ns.ReadyCheck.Hide()
         end
     end, "Opens a compact panel during a ready check with each member's answer and missing food, flask, elixir, and raid buffs.")
+    api:AddCheckbox("Check Utility Trinkets", function() return db.readyTrinkets ~= false end, function(v)
+        db.readyTrinkets = v and true or false
+        if ns.ReadyCheck then ns.ReadyCheck.UpdateTrinketSetting() end
+    end, "Flags selected reputation and utility trinkets in the panel and report.")
     api:AddCheckbox("Check Food", function() return db.readyFood ~= false end, function(v) db.readyFood = v and true or false end, "Flags members who do not have a Well Fed food buff.")
     api:AddCheckbox("Check Flask", function() return db.readyFlask ~= false end, function(v) db.readyFlask = v and true or false end, "Flags members who do not have a flask buff.")
     api:AddCheckbox("Check Elixir", function() return db.readyElixir ~= false end, function(v) db.readyElixir = v and true or false end, "Flags members with no elixir when they also have no flask.")

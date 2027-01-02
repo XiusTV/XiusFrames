@@ -372,8 +372,8 @@ function Fn.PlayerClass()
         return State.playerClass
     end
     local spec = Fn.Service("SpecTracker")
-    if spec and type(spec.GetSnapshot) == "function" then
-        local ok, snap = pcall(spec.GetSnapshot, spec)
+    if spec and type(spec.Get) == "function" then
+        local ok, snap = pcall(spec.Get, spec)
         local cf = ok and type(snap) == "table" and Fn.SafeString(snap.classFile) or nil
         if cf and cf ~= "" then
             State.playerClass = cf

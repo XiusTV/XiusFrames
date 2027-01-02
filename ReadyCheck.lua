@@ -95,7 +95,42 @@ local checking = false
 local dragging = false
 local hideAt = 0
 local rows = {}
-local members = {}
+local members, memberPool = {}, {}
+local trinkets, inspected = {}, {}
+RC.FLAGGED_TRINKETS = {
+    [12846] = "Argent Dawn Commission",
+    [13209] = "Seal of the Dawn",
+    [19812] = "Rune of the Dawn",
+    [11122] = "Carrot on a Stick",
+}
+
+local function ReadTrinkets(unit, result)
+    Fn.Wipe(result)
+    if type(GetInventoryItemID) ~= "function" then return end
+    for slot = 13, 14 do
+        local ok, id = pcall(GetInventoryItemID, unit, slot)
+        if ok and not Fn.IsSecret(id) and type(id) == "number" then
+            local label = RC.FLAGGED_TRINKETS[id]
+            if label and result[1] ~= label then result[#result + 1] = label end
+        end
+    end
+end
+
+local function InspectGUID(unit)
+    if type(UnitGUID) ~= "function" then return end
+    local ok, guid = pcall(UnitGUID, unit)
+    if ok then return Fn.SafeString(guid) end
+end
+
+local function TrinketsFor(member)
+    if Fn.DB().readyTrinkets == false then return end
+    if member.unit == "player" then
+        ReadTrinkets(member.unit, trinkets)
+        return trinkets
+    end
+    if not member.connected then return end
+    return inspected[InspectGUID(member.unit)]
+end
 
 local function DB()
     return Fn.DB()
@@ -152,6 +187,13 @@ local function NameHas(name, needle)
 end
 
 local function ScanAuras(unit, found)
+    local snap = RC.auraCache and RC.auraCache:GetUnitSnapshot(unit)
+    if snap and snap.byName then
+        for name in pairs(snap.byName) do
+            found[name], found[lower(name)] = true, true
+        end
+        return not snap.secret
+    end
     if not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) then
         return false
     end
@@ -206,7 +248,8 @@ local function ProviderPresent(classFile)
 end
 
 local function MissingFor(member)
-    local missing = {}
+    local missing = member.missing or {}
+    Fn.Wipe(missing)
     if member.hidden or member.unread then
         return missing
     end
@@ -240,13 +283,13 @@ local function MissingFor(member)
     return missing
 end
 
-local function RefreshMembers()
-    Fn.Wipe(members)
-    local tokens = UnitTokenList()
+local function RefreshMembers(changed)
+    if not changed then Fn.Wipe(members) end
+    local tokens = not changed and UnitTokenList()
     local hidden = AurasHidden()
-    for i = 1, #tokens do
-        local unit = tokens[i]
-        if UnitExists and UnitExists(unit) then
+    for i = 1, (tokens and #tokens or #members) do
+        local unit = tokens and tokens[i] or members[i].unit
+        if (not changed or changed[unit]) and UnitExists and Fn.SafeBool(UnitExists(unit), false) then
             local name = Fn.SafeString(UnitName and UnitName(unit), unit)
             local _, classFile = UnitClass(unit)
             classFile = Fn.SafeString(classFile)
@@ -272,24 +315,26 @@ local function RefreshMembers()
                     visible = Fn.SafeBool(value, true)
                 end
             end
-            local auras = {}
+            local index = changed and i or #members + 1
+            local member = memberPool[index]
+            if not member then
+                member = { auras = {}, missing = {} }
+                memberPool[index] = member
+            end
+            local auras = member.auras
+            Fn.Wipe(auras)
             local unread = hidden or not connected or not visible
             if not unread then
-                ScanAuras(unit, auras)
+                unread = not ScanAuras(unit, auras)
             end
-            members[#members + 1] = {
-                unit = unit,
-                name = name or unit,
-                class = classFile,
-                status = status,
-                hidden = hidden,
-                unread = unread,
-                auras = auras,
-            }
+            member.unit, member.name, member.class = unit, name or unit, classFile
+            member.status, member.hidden, member.unread = status, hidden, unread
+            member.connected = connected
+            members[index] = member
         end
     end
     for i = 1, #members do
-        members[i].missing = MissingFor(members[i])
+        if not changed or changed[members[i].unit] then members[i].missing = MissingFor(members[i]) end
     end
 end
 
@@ -318,6 +363,7 @@ local function ApplyPosition()
     if not panel or dragging then
         return
     end
+    if _G.XiusCore.Mover:Defer("ReadyCheckDock", ApplyPosition) then return end
     local db = DB()
     local pos = db and db.readyPos
     panel:ClearAllPoints()
@@ -413,6 +459,7 @@ function RC.Report()
     RefreshMembers()
     local notReady, pending = {}, {}
     local missingMap = {}
+    local flagged = {}
     for i = 1, #members do
         local m = members[i]
         if m.status == "notready" then
@@ -420,7 +467,11 @@ function RC.Report()
         elseif m.status ~= "ready" then
             pending[#pending + 1] = m.name
         end
-        local miss = m.missing or {}
+        local gear = TrinketsFor(m)
+        if gear and #gear > 0 then
+            flagged[#flagged + 1] = m.name .. " (" .. concat(gear, ", ") .. ")"
+        end
+        local miss = m.missing
         for j = 1, #miss do
             local label = miss[j]
             missingMap[label] = missingMap[label] or {}
@@ -441,6 +492,7 @@ function RC.Report()
             PushChunk(chunks, "Missing " .. label .. ": " .. concat(names, ", "))
         end
     end
+    for i = 1, #flagged do PushChunk(chunks, "Trinket: " .. flagged[i]) end
     if #chunks == 0 then
         SendGroup("Ready check: everyone ready, no missing food, flask, or buffs.")
         return
@@ -457,6 +509,7 @@ local function EnsurePanel()
     panel = CreateFrame("Frame", "XiusFramesReadyCheck", _G.UIParent)
     panel:SetSize(PANEL_W, 220)
     panel:SetFrameStrata("DIALOG")
+    panel:HookScript("OnHide", function() if checking then RC.Hide() end end)
     panel:SetClampedToScreen(true)
     panel:SetMovable(true)
     if panel.SetUserPlaced then
@@ -464,20 +517,6 @@ local function EnsurePanel()
     end
     panel:EnableMouse(true)
     panel:RegisterForDrag("LeftButton")
-    panel:SetScript("OnDragStart", function(self)
-        if not (InCombatLockdown and InCombatLockdown()) then
-            dragging = true
-            self:StartMoving()
-        end
-    end)
-    panel:SetScript("OnDragStop", function(self)
-        self:StopMovingOrSizing()
-        if self.SetUserPlaced then
-            self:SetUserPlaced(false)
-        end
-        dragging = false
-        SavePos()
-    end)
     panel:SetScript("OnShow", function()
         if not dragging then
             ApplyPosition()
@@ -567,21 +606,35 @@ local function EnsurePanel()
     end
     panel:Hide()
     ApplyPosition()
+    _G.XiusCore.Mover:BindHUD("ReadyCheck", panel, {
+        label = "Ready Check", legacyPos = DB().readyPos,
+        defaultPoint = "TOPLEFT", defaultRelativePoint = "CENTER", defaultX = 70, defaultY = 190,
+        onStart = function() dragging = true end,
+        onStop = function(f)
+            if f.SetUserPlaced then f:SetUserPlaced(false) end
+            dragging = false
+        end,
+        onSave = SavePos,
+        onReset = function() DB().readyPos = nil end,
+    })
     return panel
 end
 
-function RC.Refresh()
+function RC.Refresh(changed)
+    if changed ~= RC.dirtyUnits then changed = nil end
     if not Enabled() then
         RC.Hide()
         return
     end
     EnsurePanel()
-    RefreshMembers()
+    RefreshMembers(changed)
     local shown = min(MAX_ROWS, #members)
     for i = 1, MAX_ROWS do
         local row = rows[i]
         local m = members[i]
-        if m and i <= shown then
+        if changed and (not m or not changed[m.unit]) then
+            -- Unaffected rows keep their current text and visibility.
+        elseif m and i <= shown then
             local r, g, b = ClassColor(m.class)
             row.name:SetText(m.name)
             row.name:SetTextColor(r, g, b, 1)
@@ -593,15 +646,12 @@ function RC.Refresh()
             else
                 row.status:SetTextColor(0.85, 0.75, 0.35, 1)
             end
-            if m.hidden then
-                row.miss:SetText("Buffs hidden")
-            elseif m.unread then
-                row.miss:SetText("Can't read buffs")
-            elseif m.missing and #m.missing > 0 then
-                row.miss:SetText(concat(m.missing, ", "))
-            else
-                row.miss:SetText("")
+            local warning = m.hidden and "Buffs hidden" or m.unread and "Can't read buffs" or concat(m.missing, ", ")
+            local gear = TrinketsFor(m)
+            if gear and #gear > 0 then
+                warning = (warning ~= "" and warning .. " | " or "") .. "Trinket: " .. concat(gear, ", ")
             end
+            row.miss:SetText(warning)
             row:Show()
         else
             row:Hide()
@@ -616,13 +666,132 @@ function RC.Refresh()
     panel:Show()
 end
 
+local dirtyUnits = {}
+RC.dirtyUnits = dirtyUnits
+local function FlushUnits()
+    RC.pendingUnits = false
+    if checking and next(dirtyUnits) then RC.Refresh(dirtyUnits) end
+    Fn.Wipe(dirtyUnits)
+end
+
+local function UnitChanged(_, token)
+    if not checking then return end
+    local unit = Fn.SafeString(token)
+    if not unit or not (unit == "player" or unit:find("^party") or unit:find("^raid")) then return end
+    dirtyUnits[unit] = true
+    if RC.pendingUnits then return end
+    RC.pendingUnits = true
+    if C_Timer and C_Timer.After then C_Timer.After(0.05, FlushUnits) else FlushUnits() end
+end
+
+local queue, requested = {}, {}
+local active, sending, timeout
+local function InspectBlocked()
+    if InCombatLockdown and Fn.SafeBool(InCombatLockdown(), true) then return true end
+    local frame = _G.InspectFrame
+    return frame and frame.IsShown and Fn.SafeBool(frame:IsShown(), true)
+end
+
+local function ReleaseInspect()
+    if timeout then
+        timeout:Cancel()
+        timeout = nil
+    end
+    local owns = active ~= nil
+    active = nil
+    if owns and not InspectBlocked() and ClearInspectPlayer then pcall(ClearInspectPlayer) end
+end
+
+local function CancelInspection()
+    Fn.Wipe(queue)
+    ReleaseInspect()
+end
+
+local function AdvanceInspection()
+    if not checking or not Enabled() or DB().readyTrinkets == false or InspectBlocked() then
+        CancelInspection()
+        return
+    end
+    if active or not (NotifyInspect and CanInspect and C_Timer and C_Timer.NewTimer) then return end
+    while #queue > 0 do
+        local unit = table.remove(queue, 1)
+        local guid = InspectGUID(unit)
+        local ok, allowed = pcall(CanInspect, unit)
+        if guid and not requested[guid] and ok and Fn.SafeBool(allowed, false) then
+            requested[guid] = true
+            local request = { unit = unit, guid = guid }
+            active, sending = request, true
+            local sent = pcall(NotifyInspect, unit)
+            sending = false
+            if sent and active == request then
+                timeout = C_Timer.NewTimer(0.8, function()
+                    if active ~= request then return end
+                    ReleaseInspect()
+                    AdvanceInspection()
+                end)
+                return
+            end
+            active = nil
+        end
+    end
+end
+
+local function QueueInspection()
+    if DB().readyTrinkets == false or InspectBlocked() then return end
+    Fn.Wipe(queue)
+    local player = InspectGUID("player")
+    for i = 1, #members do
+        local unit = members[i].unit
+        local guid = InspectGUID(unit)
+        if members[i].connected and unit ~= "player" and guid and guid ~= player and not requested[guid] then
+            queue[#queue + 1] = unit
+        end
+    end
+    AdvanceInspection()
+end
+
+local function InspectReady(rawGUID)
+    local request = active
+    if not request or request.received or Fn.SafeString(rawGUID) ~= request.guid then return end
+    request.received = true
+    if InspectBlocked() then
+        CancelInspection()
+        return
+    end
+    if InspectGUID(request.unit) == request.guid then
+        local result = {}
+        ReadTrinkets(request.unit, result)
+        inspected[request.guid] = result
+        UnitChanged(nil, request.unit)
+    end
+    -- Keep the request's timer as the throttle between successful inspections too.
+end
+
+function RC.UpdateTrinketSetting()
+    if not checking then return end
+    if DB().readyTrinkets == false then CancelInspection() end
+    RC.Refresh()
+    if DB().readyTrinkets ~= false then QueueInspection() end
+end
+
 local function BindAux()
     if auxOn or not eventFrame then
         return
     end
-    pcall(eventFrame.RegisterEvent, eventFrame, "UNIT_AURA")
+    local core = _G.XiusCore
+    local ac = core and core.UseService and core:UseService("AuraCache")
+    if ac and ac.GetUnitSnapshot and core.RegisterCallback then
+        RC.auraCache = ac
+        ac:EnableGroupAuras(RC)
+        core:RegisterCallback("XIUS_UNIT_AURA_UPDATED", RC, UnitChanged)
+    else
+        pcall(eventFrame.RegisterEvent, eventFrame, "UNIT_AURA")
+    end
     pcall(eventFrame.RegisterEvent, eventFrame, "GROUP_ROSTER_UPDATE")
     pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_REGEN_ENABLED")
+    eventFrame:RegisterEvent("INSPECT_READY")
+    eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
+    eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
     auxOn = true
 end
 
@@ -630,14 +799,25 @@ local function UnbindAux()
     if not auxOn or not eventFrame then
         return
     end
+    Fn.Wipe(dirtyUnits)
+    if RC.auraCache then
+        _G.XiusCore:UnregisterCallback("XIUS_UNIT_AURA_UPDATED", RC)
+        RC.auraCache:DisableGroupAuras(RC)
+        RC.auraCache = nil
+    end
     pcall(eventFrame.UnregisterEvent, eventFrame, "UNIT_AURA")
     pcall(eventFrame.UnregisterEvent, eventFrame, "GROUP_ROSTER_UPDATE")
     pcall(eventFrame.UnregisterEvent, eventFrame, "PLAYER_REGEN_ENABLED")
+    eventFrame:UnregisterEvent("INSPECT_READY")
+    eventFrame:UnregisterEvent("PLAYER_REGEN_DISABLED")
+    eventFrame:UnregisterEvent("PLAYER_EQUIPMENT_CHANGED")
     auxOn = false
 end
 
 function RC.Hide()
     checking = false
+    CancelInspection()
+    Fn.Wipe(inspected)
     hideAt = 0
     UnbindAux()
     if panel then
@@ -664,6 +844,9 @@ function RC.Start(preview)
     if not Enabled() then
         return
     end
+    CancelInspection()
+    Fn.Wipe(inspected)
+    Fn.Wipe(requested)
     checking = true
     hideAt = 0
     BindAux()
@@ -671,6 +854,7 @@ function RC.Start(preview)
         eventFrame:SetScript("OnUpdate", nil)
     end
     RC.Refresh()
+    QueueInspection()
     if preview then
         StartHideTimer()
     end
@@ -682,14 +866,31 @@ function RC.Init()
     end
     RC.ready = true
     eventFrame = CreateFrame("Frame")
+    if NotifyInspect and hooksecurefunc then
+        hooksecurefunc("NotifyInspect", function()
+            if active and not sending then
+                active = nil
+                CancelInspection()
+            end
+        end)
+    end
     pcall(eventFrame.RegisterEvent, eventFrame, "READY_CHECK")
     pcall(eventFrame.RegisterEvent, eventFrame, "READY_CHECK_CONFIRM")
     pcall(eventFrame.RegisterEvent, eventFrame, "READY_CHECK_FINISHED")
     eventFrame:SetScript("OnEvent", function(_, event, unit)
-        if not Enabled() then
+        if event == "PLAYER_REGEN_DISABLED" then
+            CancelInspection()
             return
         end
-        if event == "READY_CHECK" then
+        if not Enabled() then
+            if checking then RC.Hide() end
+            return
+        end
+        if event == "INSPECT_READY" then
+            InspectReady(unit)
+        elseif event == "PLAYER_EQUIPMENT_CHANGED" then
+            UnitChanged(nil, "player")
+        elseif event == "READY_CHECK" then
             RC.Start(false)
         elseif event == "READY_CHECK_CONFIRM" then
             if checking then
@@ -702,12 +903,10 @@ function RC.Init()
             end
         elseif checking and (event == "UNIT_AURA" or event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_REGEN_ENABLED") then
             if event == "UNIT_AURA" then
-                unit = Fn.SafeString(unit)
-                if not unit or not (unit == "player" or unit:find("^party") or unit:find("^raid")) then
-                    return
-                end
+                return UnitChanged(nil, unit)
             end
             RC.Refresh()
+            QueueInspection()
         end
     end)
 end
